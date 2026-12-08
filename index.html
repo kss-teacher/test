@@ -4,8 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>초등 수행평가·창체·행발 올인원 AI 워크스페이스</title>
+  <link rel="icon" href="data:," />
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+  <script src="./repair-engine.js"></script>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css" />
   <style>
     * { font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, system-ui, sans-serif; }
@@ -217,6 +219,7 @@
               <input type="checkbox" id="overwriteFinalOnGenCheckbox" class="accent-indigo-600 rounded" /><span>기존 최종본 덮어쓰기</span>
             </label>
             <button type="button" id="revalidateAllBtn" class="px-2.5 py-1.5 rounded-xl font-bold border border-slate-300 bg-white hover:bg-slate-50 text-slate-700">🛡️ 6중 재검증</button>
+            <button type="button" id="autoRepairAllBtn" class="px-3 py-1.5 rounded-xl font-extrabold bg-amber-500 hover:bg-amber-600 text-white shadow-sm">🛠️ 보완·위반 자동 교정</button>
             <button type="button" id="clearSelectedResultsBtn" class="px-2.5 py-1.5 rounded-xl font-bold border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700">🧹 선택 지우기</button>
             <button type="button" id="clearErrorResultsBtn" class="px-2.5 py-1.5 rounded-xl font-bold border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800">⚠️ 오류만 지우기</button>
             <button type="button" id="stopSpeechBtn" class="hidden px-2.5 py-1.5 rounded-xl font-extrabold bg-rose-600 text-white">⏹ 읽기 중지</button>
@@ -595,6 +598,7 @@
         activeView: 'tab1', selectedIds: new Set(), dirtyRowIds: new Set(), lastClickedId: null, undoSnapshot: null,
         crossSummaryByStudent: {}, activeBehaviorRefKey: null, isDirty: false, lastSyncAt: '', workspaceEpoch: 1,
         isGeneratingAi: false, abortAiRequested: false, tab2Mode: 'drag', inlineEditId: null, inlineEditBackup: '',
+        pendingRepairDiffs: {}, repairUndoMap: {},
         showColSummary: true, showColAiRaw: true, showGeneralMemoCol: true, density: 'normal', speakingId: null,
         detailMemoRowId: null, batchSelectedLevel: '상', batchTargetItem: '__ALL__', batchCreativeArea: 'auto',
         batchCreativePart: '적극 참여', batchBehaviorChips: new Set(), pendingDuplicateMeta: null,
@@ -1237,36 +1241,52 @@ ${slotDesc}- 문장 간 종결어미 반복 금지.${avoidRule}${fixRule}
         return inter / Math.max(sa.size, sb.size);
       }
 
-      function runSixGuards(ws, r1, text, spec = null, peerTexts = []) {
+     function runSixGuards(ws, r1, text, spec = null, peerTexts = []) {
         const errors = [], warnings = [], t = String(text || '').trim(), m = ws.meta || {};
-        if (!t) return { status: 'fail', statusLabel: '대기', similarityLabel: '-', maxSim: 0, errors: ['문장이 비어 있음'], warnings: [], needsRetry: false, memoMissing: false, activityMissing: false, sourceCopyHigh: false };
+        if (!t) return { status: 'fail', statusLabel: '대기', similarityLabel: '-', maxSim: 0, errors: ['문장이 비어 있음'], warnings: [], needsRetry: false, memoMissing: false, missingMemoTexts: [], activityMissing: false, missingActivities: [], sourceCopyHigh: false, issues: [] };
 
         if (!/[가-힣](?:함|임|음|짐|됨|봄|감|옴|냄|씀|읽음|보임|지님|나감|참여함|노력함|수행함|여김|익힘|나타냄|드러냄)\.$/.test(t)) errors.push('[A] 끝맺음 음슴체 미흡');
         const memos = collectStudentMemos(ws, r1);
-        const totalMemoChars = memos.reduce((acc, x) => acc + x.text.length, 0);
-        const bp = spec?.blueprint || (m.mode === 'subject' ? computeSentenceBlueprint((m.items || []).length, totalMemoChars, m.narrativeDensity || 'standard') : null);
-        const maxChars = m.mode === 'subject' ? (bp ? bp.maxChars : 130) : m.mode === 'behavior' ? 500 : 350;
-        if (t.length > maxChars + 35) warnings.push(`[A] 권장 글자수(${maxChars}자) 초과(${t.length}자)`);
+        const bp = spec && spec.blueprint ? spec.blueprint : null;
+        const maxChars = m.mode === 'subject' ? (bp ? bp.maxChars : 130) : m.mode === 'behavior' ? 500 : 340;
+        if (t.length > maxChars + 30) warnings.push(`[A] 권장 글자수(${maxChars}자) 초과(${t.length}자)`);
 
         let memoMissing = false, missingMemoTexts = [];
         if (memos.length) {
-          const excludeNames = m.mode === 'subject' ? (m.items || []).map((i) => i.name) : [];
-          const keywords = extractMemoKeywords(memos, excludeNames);
-          if (keywords.length && !keywords.some((kw) => t.includes(kw) || t.includes(kw.slice(0, 2)))) {
-            memoMissing = true; missingMemoTexts = memos.map((x) => `${x.label}: "${x.text}"`);
-            warnings.push(`[A] 고유 관찰 메모 반영 미흡 (${memos[0].text.slice(0, 16)}…)`);
+          const itemNames = (m.items || []).map((x) => x.name);
+          const kws = extractMemoKeywords(memos, itemNames);
+          if (kws.length && !kws.some((kw) => t.includes(kw) || (kw.length >= 3 && t.includes(kw.slice(0, 2))))) {
+            memoMissing = true;
+            missingMemoTexts = memos.map((x) => `${x.label}: "${x.text}"`);
+            warnings.push(`[A] 고유 관찰 메모 반영 미흡 (${memos[0].text.slice(0, 18)}${memos[0].text.length > 18 ? '…' : ''})`);
           }
         }
 
         let activityMissing = false, missingActivities = [];
-        const acts = spec?.assignedActivities || [];
+        const acts = (spec && spec.assignedActivities) || [];
         if (m.mode === 'subject' && acts.length) {
           acts.forEach((act) => {
-            const words = (String(act).match(/[가-힣]{2,}/g) || []).filter((w) => !['활동', '수업', '놀이'].includes(w));
-            const keys = words.length ? words : (String(act).match(/[가-힣]{2,}/g) || []);
-            if (keys.length && !keys.some((k) => t.includes(k))) missingActivities.push(act);
+            const coreWords = String(act).replace(/활동|놀이|하기|수업/g, '').trim().split(/\s+/).filter((w) => w.length >= 2);
+            const hit = t.includes(act) || (coreWords.length > 0 && coreWords.some((w) => t.includes(w)));
+            if (!hit) missingActivities.push(act);
           });
-          if (missingActivities.length) { activityMissing = true; warnings.push(`[A] 배정 활동 누락(${missingActivities.join(', ')})`); }
+          if (missingActivities.length) {
+            activityMissing = true;
+            warnings.push(`[D] 배정 활동 누락 (${missingActivities.join(', ')})`);
+          }
+        }
+
+        let sourceCopyHigh = false;
+        if (m.mode === 'subject' && (m.items || []).length) {
+          const srcTokens = (m.items || []).map((x) => x.name).join(' ').replace(/[^가-힣\s]/g, '').split(/\s+/).filter((w) => w.length >= 2);
+          if (srcTokens.length >= 6) {
+            const uniq = Array.from(new Set(srcTokens));
+            const hitCnt = uniq.filter((w) => t.includes(w)).length;
+            if (hitCnt / uniq.length >= 0.65) {
+              sourceCopyHigh = true;
+              warnings.push('[D] 원문 복사율 과다 (핵심어 압축 필요)');
+            }
+          }
         }
 
         FORBIDDEN_2026.forEach((w) => { if (t.includes(w)) errors.push(`[B] 기재금지어 '${w}'`); });
@@ -1276,33 +1296,55 @@ ${slotDesc}- 문장 간 종결어미 반복 금지.${avoidRule}${fixRule}
           if (/(?:이었음|였음|했음|되었음)(?:[.,\s]|$)/.test(t)) errors.push('[B] 과거형 어미 감지');
           if (/(?:못함|부족함|미흡함)/.test(t)) errors.push('[B] 부정적 표현 감지');
         }
-
         STIGMA_WORDS.forEach((w) => { if (t.includes(w)) errors.push(`[C] 낙인 표현 '${w}'`); });
         if (m.mode === 'subject' && r1 && (m.items || []).every((it) => r1[it.name] === '상') && /노력이 필요/.test(t)) warnings.push("[C] 전체 '상'인데 '노력이 필요' 혼입");
 
-        let sourceCopyHigh = false;
         if (m.mode === 'subject') {
-          if (/[가-힣](?:음|함|임|감|됨),\s/.test(t)) errors.push('[D] 중간 절 종결형(~음,) 나열 → ~고, ~며 필요');
+          if (/[가-힣](?:음|함|임|감|됨),\s/.test(t)) errors.push('[D] 중간 절 종결형(~음, ~함,) 나열 → ~고, ~며로 연결 필요');
           if (/고,\s*[^.]+고,/.test(t)) warnings.push('[D] 한 문장 내 ~고, 중복');
-          if (bp) { const sents = t.split(/\.\s*/).filter(Boolean); if (sents.length !== bp.sentences) warnings.push(`[D] 목표 ${bp.sentences}문장 ≠ 실제 ${sents.length}문장`); }
-          const longItemStr = (m.items || []).map((i) => i.name).filter((n) => n.length >= 15).join(' ');
-          if (longItemStr.length >= 25 && computeTextSimilarity(longItemStr, t) >= 0.65) { sourceCopyHigh = true; warnings.push('[D] 평가항목 원문 복사율 과다 → 압축 재서술 권장'); }
+          if (bp) {
+            const sents = t.split(/\.\s*/).filter(Boolean);
+            if (sents.length !== bp.sentences) warnings.push(`[D] 목표 ${bp.sentences}문장 ≠ 실제 ${sents.length}문장`);
+          }
         }
-
         REDUNDANT_PHRASES.forEach((p) => { if (t.includes(p)) warnings.push(`[E] 겹말/번역투 '${p}'`); });
         let maxSim = 0;
         (peerTexts || []).forEach((pt) => { if (pt && pt !== t) { const s = computeTextSimilarity(t, pt); if (s > maxSim) maxSim = s; } });
         const simPct = Math.round(maxSim * 100);
         const similarityLabel = simPct >= 75 ? `유사 ${simPct}%` : `양호 (${simPct}%)`;
-
         if (r1) {
           const inpStr = buildRowInputSummary(ws, r1);
           HALLUCINATION_ROLES.forEach((w) => { if (t.includes(w) && !inpStr.includes(w)) errors.push(`[F] 미입력 직책/수상('${w}') 환각 의심`); });
         }
-
         const status = errors.length ? 'fail' : warnings.length ? 'warn' : 'pass';
         const statusLabel = status === 'pass' ? '✅ 통과(6/6)' : status === 'warn' ? `⚠️ 보완(${warnings.length})` : `❌ 위반(${errors.length})`;
-        return { status, statusLabel, similarityLabel, maxSim, errors, warnings, needsRetry: errors.length > 0, memoMissing, missingMemoTexts, activityMissing, missingActivities, sourceCopyHigh };
+        const baseGuard = { status, statusLabel, similarityLabel, maxSim, errors, warnings, needsRetry: errors.length > 0, memoMissing, missingMemoTexts, activityMissing, missingActivities, sourceCopyHigh };
+        return window.PhaseH ? window.PhaseH.enrichGuardResult(ws, r1, t, spec || {}, baseGuard) : baseGuard;
+      }
+
+      function getPhaseHContext() {
+        return {
+          state,
+          callGasApi,
+          revalidateAllTab2Rows,
+          markDirtyAndScheduleSync,
+          renderTab2,
+          showToast,
+          setProgress,
+          guardLocked,
+          buildRowInputSummary,
+          collectStudentMemos,
+          assignActivitiesForStudent,
+          computeSentenceBlueprint,
+          calcNeisBytes,
+          nowKst,
+          copyTextSafe,
+          openNeonRepairForSingle: (r1, r2, idx) => {
+            pendingNeonTargets = [{ r1, r2, idx }];
+            document.getElementById('neonResponseInput').value = '';
+            document.getElementById('neonBridgeBox').classList.remove('hidden');
+          }
+        };
       }
 
       function revalidateAllTab2Rows(silent = false) {
@@ -1516,9 +1558,18 @@ ${slotDesc}- 문장 간 종결어미 반복 금지.${avoidRule}${fixRule}
             ? `<div class="t2-inline-box space-y-1.5" data-inline-box="${r2._id}"><textarea rows="3" data-edit-id="${r2._id}" placeholder="최종 평가문을 입력·수정하세요..." class="t2-final-editor w-full p-2 rounded-lg border border-pink-300 bg-white text-xs text-slate-900 leading-relaxed focus:ring-2 focus:ring-indigo-400 focus:outline-none">${escapeHtml(finalText)}</textarea>${isSingleInline ? '<div class="flex items-center justify-end gap-1.5"><button type="button" class="btn-inline-cancel px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-600 text-[10px] font-bold">✕ 취소 (Esc)</button><button type="button" class="btn-inline-save px-2.5 py-0.5 rounded bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-extrabold">✓ 완료 (Ctrl+Enter)</button></div>' : ''}</div>`
             : `<div data-dbl-id="${r2._id}" class="t2-drag-cell select-text cursor-text p-1.5 rounded-lg hover:bg-pink-50/60 text-xs text-slate-900 leading-relaxed whitespace-pre-wrap min-h-[48px]">${finalText ? escapeHtml(finalText) : '<span class="text-slate-400 select-none">(비어 있음 · 더블클릭하여 입력)</span>'}</div>`;
 
-          const detailsHtml = g ? [...(g.errors || []).map((e) => `<div class="text-rose-600">• ${escapeHtml(e)}</div>`), ...(g.warnings || []).map((w) => `<div class="text-amber-700">• ${escapeHtml(w)}</div>`)].join('') : '';
+          
+         const detailsHtml = g
+            ? (window.PhaseH && Array.isArray(g.issues) && g.issues.length
+              ? window.PhaseH.renderActionableDiagnostics(r2, g)
+              : [...(g.errors || []).map((e) => `<div class="text-rose-600">• ${escapeHtml(e)}</div>`), ...(g.warnings || []).map((w) => `<div class="text-amber-700">• ${escapeHtml(w)}</div>`)].join(''))
+            : '';
+          const diffAndUndoHtml = window.PhaseH
+            ? window.PhaseH.renderInlineDiffCard(r2._id, state.pendingRepairDiffs[r2._id], state.repairUndoMap[r2._id] !== undefined)
+            : '';
 
-          return `<tr class="${rowBg} transition"><td class="px-2 text-center align-top sticky left-0 z-10 ${stickyBg}"><input type="checkbox" data-row-id="${r2._id}" class="stu-checkbox w-4 h-4 accent-indigo-600 rounded cursor-pointer mt-1" ${checked ? 'checked' : ''} /></td><td class="px-2 text-right align-top sticky left-10 z-10 ${stickyBg} tabular-nums font-bold text-slate-600 pt-2.5">${escapeHtml(r2['번호'])}</td><td class="px-2 align-top sticky left-[88px] z-10 ${stickyBg} sticky-col-shadow border-r border-slate-200 font-extrabold text-slate-900 pt-2.5">${escapeHtml(r2['이름'])}</td>${state.showColSummary ? `<td class="px-2.5 border-r border-slate-100 align-top text-[11px] text-slate-500 leading-relaxed">${escapeHtml(r2['입력요약'])}</td>` : ''}${state.showColAiRaw ? `<td class="px-2.5 border-r border-slate-100 align-top bg-emerald-50/20 space-y-1"><div class="text-xs text-slate-700 leading-relaxed whitespace-pre-wrap select-text">${aiText ? escapeHtml(aiText) : '<span class="text-slate-400">(미생성)</span>'}</div>${aiText ? `<button type="button" data-copy-ai-id="${r2._id}" class="btn-copy-ai-to-final px-1.5 py-0.5 rounded bg-white border border-emerald-200 text-emerald-700 text-[10px] font-bold hover:bg-emerald-50">→ 최종본</button>` : ''}</td>` : ''}<td class="px-2.5 border-r border-slate-100 align-top bg-pink-50/10">${finalCellHtml}</td><td class="px-2.5 align-top space-y-1.5"><div class="flex flex-wrap items-center gap-1"><span class="px-1.5 py-0.5 rounded-full text-[10px] font-bold ${badgeCls}">${escapeHtml(stStr)}</span><span class="px-1.5 py-0.5 rounded-full text-[10px] font-bold ${simCls}">${escapeHtml(simStr)}</span></div><div class="text-[11px] text-slate-500 font-semibold tabular-nums">${dispText.length}자 · ${bytes} Byte</div><div class="flex items-center gap-1"><button type="button" data-tts-id="${r2._id}" title="소리 내어 읽기" class="btn-tts-t2 px-2 py-0.5 rounded bg-white border border-indigo-200 text-indigo-700 text-[11px] font-bold">${state.speakingId === r2._id ? '⏹' : '🔊'}</button><button type="button" data-copy-id="${r2._id}" title="복사" class="btn-copy-t2 px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700 text-[11px] font-bold">📋</button><button type="button" data-clear-id="${r2._id}" title="지우기" class="btn-clear-t2 px-2 py-0.5 rounded bg-white border border-rose-200 text-rose-600 text-[11px] font-bold">🧹</button></div>${detailsHtml ? `<div class="text-[10px] leading-snug space-y-0.5 pt-0.5">${detailsHtml}</div>` : ''}</td></tr>`;
+          return `<tr class="${rowBg} transition"><td class="px-2 text-center align-top sticky left-0 z-10 ${stickyBg}"><input type="checkbox" data-row-id="${r2._id}" class="stu-checkbox w-4 h-4 accent-indigo-600 rounded cursor-pointer mt-1" ${checked ? 'checked' : ''} /></td><td class="px-2 text-right align-top sticky left-10 z-10 ${stickyBg} tabular-nums font-bold text-slate-600 pt-2.5">${escapeHtml(r2['번호'])}</td><td class="px-2 align-top sticky left-[88px] z-10 ${stickyBg} sticky-col-shadow border-r border-slate-200 font-extrabold text-slate-900 pt-2.5">${escapeHtml(r2['이름'])}</td>${state.showColSummary ? `<td class="px-2.5 border-r border-slate-100 align-top text-[11px] text-slate-500 leading-relaxed">${escapeHtml(r2['입력요약'])}</td>` : ''}${state.showColAiRaw ? `<td class="px-2.5 border-r border-slate-100 align-top bg-emerald-50/20 space-y-1"><div class="text-xs text-slate-700 leading-relaxed whitespace-pre-wrap select-text">${aiText ? escapeHtml(aiText) : '<span class="text-slate-400">(미생성)</span>'}</div>${aiText ? `<button type="button" data-copy-ai-id="${r2._id}" class="btn-copy-ai-to-final px-1.5 py-0.5 rounded bg-white border border-emerald-200 text-emerald-700 text-[10px] font-bold hover:bg-emerald-50">→ 최종본</button>` : ''}</td>` : ''}<td class="px-2.5 border-r border-slate-100 align-top bg-pink-50/10">${finalCellHtml}${diffAndUndoHtml}</td><td class="px-2.5 align-top space-y-1.5"><div class="flex flex-wrap items-center gap-1"><span class="px-1.5 py-0.5 rounded-full text-[10px] font-bold ${badgeCls}">${escapeHtml(stStr)}</span><span class="px-1.5 py-0.5 rounded-full text-[10px] font-bold ${simCls}">${escapeHtml(simStr)}</span></div><div class="text-[11px] text-slate-500 font-semibold tabular-nums">${dispText.length}자 · ${bytes} Byte</div><div class="flex items-center gap-1"><button type="button" data-tts-id="${r2._id}" title="소리 내어 읽기" class="btn-tts-t2 px-2 py-0.5 rounded bg-white border border-indigo-200 text-indigo-700 text-[11px] font-bold">${state.speakingId === r2._id ? '⏹' : '🔊'}</button><button type="button" data-copy-id="${r2._id}" title="복사" class="btn-copy-t2 px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700 text-[11px] font-bold">📋</button><button type="button" data-clear-id="${r2._id}" title="지우기" class="btn-clear-t2 px-2 py-0.5 rounded bg-white border border-rose-200 text-rose-600 text-[11px] font-bold">🧹</button></div>${detailsHtml ? `<div class="text-[10px] leading-snug space-y-0.5 pt-0.5">${detailsHtml}</div>` : ''}</td></tr>`;
+
         }).join('');
       }
 
@@ -1925,12 +1976,6 @@ ${slotDesc}- 문장 간 종결어미 반복 금지.${avoidRule}${fixRule}
           const row = state.ws.tab1Rows.find((r) => r._id === inp.dataset.rowId);
           if (row) { setItemMemoField(row, inp.dataset.field, inp.value); markDirtyAndScheduleSync(row._id); renderDistribution(); }
         });
-        on('tab1Tbody', 'change', (e) => {
-          const inp = e.target.closest('.tab1-input'); if (!inp) return;
-          if (guardLocked('입력 수정')) { renderTab1(); return; }
-          const row = state.ws.tab1Rows.find((r) => r._id === inp.dataset.rowId);
-          if (row) { row[inp.dataset.field] = inp.value; markDirtyAndScheduleSync(row._id); renderDistribution(); }
-        });
         on('refreshCrossSummaryBtn', 'click', async () => {
           const m = state.ws.meta, merged = {};
           if (state.conn.gasUrl && state.conn.token) { const r = await callGasApi('getStudentCrossSheetSummary', { year: m.year, grade: m.grade, classNum: m.classNum, excludeTab2Name: state.ws.tab2Name }); if (r.ok && r.summaryByStudent) Object.assign(merged, r.summaryByStudent); }
@@ -1952,6 +1997,10 @@ ${slotDesc}- 문장 간 종결어미 반복 금지.${avoidRule}${fixRule}
         on('genSelectedAiBtn', 'click', () => runBatchGeneration(true, false));
         on('rephraseSelectedBtn', 'click', () => runBatchGeneration(true, true));
         on('revalidateAllBtn', 'click', () => revalidateAllTab2Rows(false));
+         document.getElementById('autoRepairAllBtn')?.addEventListener('click', () => {
+          if (!window.PhaseH) return showToast('repair-engine.js 파일이 같은 폴더에 있는지 확인해 주세요.', 'error');
+          window.PhaseH.runAutoRepairAll(getPhaseHContext());
+        });
         on('stopSpeechBtn', 'click', stopSpeech);
         on('closeNeonBoxBtn', 'click', () => $('neonBridgeBox').classList.add('hidden'));
         on('applyNeonResponseBtn', 'click', applyNeonResponse);
@@ -1972,6 +2021,21 @@ ${slotDesc}- 문장 간 종결어미 반복 금지.${avoidRule}${fixRule}
           if (e.target.closest('.stu-checkbox')) { handleCheckboxClick(e); return; }
           if (e.target.closest('.btn-inline-save')) { commitInlineEdit(true); return; }
           if (e.target.closest('.btn-inline-cancel')) { commitInlineEdit(false); return; }
+            if (window.PhaseH) {
+            const qf = e.target.closest('.btn-h-quickfix');
+            if (qf) { window.PhaseH.runRuleQuickFix(getPhaseHContext(), qf.dataset.rowId, qf.dataset.issueId); return; }
+            const ar = e.target.closest('.btn-h-airepair');
+            if (ar) { window.PhaseH.runAiTargetedRepair(getPhaseHContext(), ar.dataset.rowId, ar.dataset.issueId, false); return; }
+            const rr = e.target.closest('.btn-h-rowrepair');
+            if (rr) { window.PhaseH.runRowHybridRepair(getPhaseHContext(), rr.dataset.rowId, false); return; }
+            const ad = e.target.closest('.btn-h-apply-diff');
+            if (ad) { window.PhaseH.applyPendingDiff(getPhaseHContext(), ad.dataset.rowId); return; }
+            const cd = e.target.closest('.btn-h-cancel-diff');
+            if (cd) { window.PhaseH.cancelPendingDiff(getPhaseHContext(), cd.dataset.rowId); return; }
+            const ud = e.target.closest('.btn-h-undo-repair');
+            if (ud) { window.PhaseH.undoLastRepair(getPhaseHContext(), ud.dataset.rowId); return; }
+          }
+
           const copyAi = e.target.closest('.btn-copy-ai-to-final');
           if (copyAi) {
             if (guardLocked('최종본 복사')) return;
