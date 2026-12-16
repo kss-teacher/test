@@ -1,0 +1,50 @@
+/* ==============================================================================
+
+꿈빛 (Ggumbit) - 도서관 봉사인력 자원관리 시스템
+
+File: css/style.css
+
+Description: 전역 폰트(Pretendard) 설정 및 일일 활동일지/QR 안내문 인쇄 전용 스타일
+
+============================================================================== */
+
+/* Pretendard 웹폰트 로드 (공식 CDN) */
+@import url('https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css');
+
+/* 전역 기본 폰트 적용 (FontAwesome 아이콘 폰트와 충돌하지 않도록 본문 및 폼 요소에 지정) */
+html,
+body,
+button,
+input,
+select,
+textarea {
+font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, system-ui, Roboto, 'Helvetica Neue', 'Segoe UI', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', sans-serif;
+}
+
+/* ==============================================================================
+
+인쇄 전용 영역 제어 (@media print)
+
+도서관 봉사 일일 활동일지 및 비치용 QR코드 A4 안내문 출력 시
+
+화면의 다른 UI를 숨기고 #printArea 내부 콘텐츠만 출력합니다.
+
+============================================================================== */
+@media print {
+body * {
+visibility: hidden;
+}
+
+#printArea,
+#printArea * {
+visibility: visible;
+}
+
+#printArea {
+position: absolute;
+left: 0;
+top: 0;
+width: 100%;
+display: block !important;
+}
+}
