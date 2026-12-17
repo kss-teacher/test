@@ -4,6 +4,9 @@
 
 let deferredInstallPrompt = null;
 let lastBackPressedTime = 0;
+let _currentManifestBlobUrl = null;
+let _currentManifestHref = '';
+let _currentManifestJson = '';
 
 // 1. 실행 환경 감지 (카카오톡 인앱 / iOS / PWA Standalone)
 function isKakaoTalkBrowser() {
@@ -30,18 +33,125 @@ function isValidGasUrl(url) {
   }
 }
 
-// 2. PWA 매니페스트 자가치유 (학교 시트 키를 start_url에 동적 각인)
+// 비교용 URL 정규화 (앞뒤 공백 및 끝 슬래시 제거)
+function normalizeGasUrlKey(url) {
+  return String(url || '').trim().replace(/\/+$/, '');
+}
+
+// 현재 앱의 절대 기본 URL 반환 (file:// 등 origin이 'null'인 환경 방어)
+function getAppBaseUrl() {
+  try {
+    if (window.location.origin && window.location.origin !== 'null') {
+      return window.location.origin + window.location.pathname;
+    }
+    const raw = String(window.location.href || '').split('#')[0].split('?')[0];
+    if (/^https?:\/\//i.test(raw)) return raw;
+  } catch (e) {}
+  return '';
+}
+
+// 2. 학교 전환·신규 연동 시 미전송 대기 큐 및 이전 학교 캐시 분리 유틸리티
+function clearPendingSyncQueues() {
+  safeStorage.removeItem('lib_pending_overrides');
+  safeStorage.removeItem('lib_pending_attendance');
+  window._latestServerOverrides = null;
+  window._sosMemoryGuard = {};
+  window._sosCacheMemory = {};
+  window._knownSubstitutes = {};
+  window._sosBootSyncedOnce = false;
+  if (typeof renderSosFloatingBanner === 'function') renderSosFloatingBanner();
+}
+
+function resetSchoolContextForSwitch() {
+  clearPendingSyncQueues();
+
+  // 이전 학교 캐시·시트 메타데이터·설정·본인 등록 정보 제거 (타 학교 혼입 방지)
+  const keysToRemove = [
+    'lib_connected_sheet_url',
+    'lib_connected_sheet_id',
+    'lib_cache_members',
+    'lib_cache_roster',
+    'lib_cache_overrides',
+    'lib_cache_attendance',
+    'lib_org_name',
+    'lib_admin_name',
+    'lib_admin_id',
+    'lib_admin_pw',
+    'lib_cycle_type',
+    'lib_slot_capacity',
+    'lib_operating_days',
+    'lib_auto_holidays',
+    'lib_cycle_base_date',
+    'lib_cycle_base_week',
+    'lib_time_slots',
+    'lib_my_name',
+    'lib_my_phone_last4'
+  ];
+  keysToRemove.forEach(k => safeStorage.removeItem(k));
+
+  // app.js의 loadStoredCache() 이후 호출되므로 전역 메모리 상태도 즉시 기본값으로 초기화
+  if (typeof connectedSheetUrl !== 'undefined') connectedSheetUrl = '';
+  if (typeof connectedSheetId !== 'undefined') connectedSheetId = '';
+  if (typeof orgName !== 'undefined') orgName = '꿈빛도서관';
+  if (typeof adminName !== 'undefined') adminName = '사서교사';
+  if (typeof adminId !== 'undefined') adminId = 'admin';
+  if (typeof adminPw !== 'undefined') adminPw = 'admin1234';
+  if (typeof isAdminLoggedIn !== 'undefined') isAdminLoggedIn = false;
+  if (typeof cycleType !== 'undefined') cycleType = '2주';
+  if (typeof slotCapacity !== 'undefined') slotCapacity = 2;
+  if (typeof operatingDays !== 'undefined') operatingDays = ['월', '화', '수', '목', '금'];
+  if (typeof autoHolidaysClose !== 'undefined') autoHolidaysClose = true;
+  if (typeof cycleBaseDate !== 'undefined') cycleBaseDate = '2026-03-02';
+  if (typeof cycleBaseWeek !== 'undefined') cycleBaseWeek = 1;
+  if (typeof timeSlots !== 'undefined') {
+    timeSlots = [
+      { id: 't_1', name: '오전 1차', startTime: '08:30', endTime: '10:30' },
+      { id: 't_2', name: '오전 2차', startTime: '10:30', endTime: '12:30' }
+    ];
+  }
+  if (typeof membersData !== 'undefined') membersData = [];
+  if (typeof rosterData !== 'undefined') rosterData = [];
+  if (typeof overrideLog !== 'undefined') overrideLog = {};
+  if (typeof attendanceLog !== 'undefined') attendanceLog = {};
+  if (typeof serverTodayKst !== 'undefined') serverTodayKst = '';
+  if (typeof myVolunteerName !== 'undefined') myVolunteerName = '';
+  if (typeof rosterFilterWeek !== 'undefined') rosterFilterWeek = 0;
+  if (typeof activeEditingSlotId !== 'undefined') activeEditingSlotId = null;
+
+  // 이전 학교 UI 흔적 정리
+  const connCard = document.getElementById('connectedSheetCard');
+  if (connCard) connCard.classList.add('hidden');
+  const shareCard = document.getElementById('dedicatedSchoolShareCard');
+  if (shareCard) shareCard.classList.add('hidden');
+  const shareInput = document.getElementById('dedicatedShareUrlInput');
+  if (shareInput) shareInput.value = '';
+  const admNameIn = document.getElementById('cfgAdminNameInput');
+  if (admNameIn) admNameIn.value = '사서교사';
+  const admIdIn = document.getElementById('cfgAdminIdInput');
+  if (admIdIn) admIdIn.value = 'admin';
+  const admPwIn = document.getElementById('cfgAdminPwInput');
+  if (admPwIn) admPwIn.value = '';
+  const admBtnText = document.getElementById('adminHeaderBtnText');
+  if (admBtnText) admBtnText.textContent = '관리자';
+  if (typeof updateUserBadgeUI === 'function') updateUserBadgeUI();
+}
+
+// 3. PWA 매니페스트 자가치유 (절대 start_url/scope + Blob URL 우선, data: 폴백)
 function updateDynamicPwaManifest() {
   const manifestEl = document.getElementById('pwaManifestLink');
   if (!manifestEl) return;
 
   const currentGas = String((typeof gasApiUrl !== 'undefined' && gasApiUrl) || safeStorage.getItem('lib_gas_url') || '').trim();
-  let targetStartUrl = '.';
+  const baseUrl = getAppBaseUrl();
+  const scopeUrl = baseUrl ? baseUrl.replace(/[^/]*$/, '') : '';
+
+  let targetStartUrl = baseUrl || '.';
   if (isValidGasUrl(currentGas)) {
     try {
-      targetStartUrl = './?lib=' + encodeURIComponent(btoa(currentGas));
+      const encodedLib = encodeURIComponent(btoa(currentGas));
+      targetStartUrl = baseUrl ? `${baseUrl}?lib=${encodedLib}` : `./?lib=${encodedLib}`;
     } catch (e) {
-      targetStartUrl = '.';
+      targetStartUrl = baseUrl || '.';
     }
   }
 
@@ -61,11 +171,51 @@ function updateDynamicPwaManifest() {
     ]
   };
 
-  const manifestStr = 'data:application/manifest+json;utf-8,' + encodeURIComponent(JSON.stringify(dynamicManifest));
-  manifestEl.setAttribute('href', manifestStr);
+  // HTTP(S) 환경에서는 동일 출처 절대 id/scope를 명시해 학교별 설치 충돌과 경로 유실을 방지
+  if (baseUrl) {
+    dynamicManifest.id = targetStartUrl;
+    if (scopeUrl) dynamicManifest.scope = scopeUrl;
+  }
+
+  const jsonStr = JSON.stringify(dynamicManifest);
+  if (jsonStr === _currentManifestJson && _currentManifestHref) {
+    if (manifestEl.getAttribute('href') !== _currentManifestHref) {
+      manifestEl.setAttribute('href', _currentManifestHref);
+    }
+    return;
+  }
+
+  const prevBlobUrl = _currentManifestBlobUrl;
+  let manifestHref = '';
+
+  if (typeof Blob === 'function' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    try {
+      const blob = new Blob([jsonStr], { type: 'application/manifest+json;charset=utf-8' });
+      const newBlobUrl = URL.createObjectURL(blob);
+      _currentManifestBlobUrl = newBlobUrl;
+      manifestHref = newBlobUrl;
+    } catch (e) {
+      _currentManifestBlobUrl = null;
+    }
+  }
+
+  if (!manifestHref) {
+    manifestHref = 'data:application/manifest+json;charset=utf-8,' + encodeURIComponent(jsonStr);
+  }
+
+  _currentManifestJson = jsonStr;
+  _currentManifestHref = manifestHref;
+  manifestEl.setAttribute('href', manifestHref);
+
+  // 이전 Blob URL은 브라우저가 새 매니페스트를 읽은 뒤 안전하게 해제
+  if (prevBlobUrl && prevBlobUrl !== manifestHref && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+    setTimeout(() => {
+      try { URL.revokeObjectURL(prevBlobUrl); } catch (e) {}
+    }, 3000);
+  }
 }
 
-// 3. URL 파라미터(?lib=...) 자동 감지 및 시트 키 복원
+// 4. URL 파라미터(?lib=...) 자동 감지, 시트 키 복원 및 학교 전환 보호
 function decodeLibParam(param) {
   const raw = String(param || '').trim();
   if (!raw) return '';
@@ -98,18 +248,39 @@ function initUrlParameters() {
     if (libParam && libParam.trim()) {
       const decoded = decodeLibParam(libParam).trim();
       if (isValidGasUrl(decoded)) {
+        const prevActiveUrl = String((typeof gasApiUrl !== 'undefined' && gasApiUrl) || safeStorage.getItem('lib_gas_url') || '').trim();
+        const prevLastUrl = String(safeStorage.getItem('lib_last_gas_url') || '').trim();
+        const prevComparable = normalizeGasUrlKey(prevActiveUrl || prevLastUrl);
+        const nextNormalized = normalizeGasUrlKey(decoded);
+        const isDifferentSchool = !!(prevComparable && prevComparable !== nextNormalized);
+        const wasDisconnected = !normalizeGasUrlKey(prevActiveUrl);
+
+        if (isDifferentSchool) {
+          // A학교 -> B학교 전환 시(연동 해제 후 전환 포함) 이전 캐시·대기 큐·계정/신원 상태 완전 초기화
+          resetSchoolContextForSwitch();
+        } else if (wasDisconnected) {
+          // 미연동 상태에서 새로 연결될 때도 잔류 대기 큐가 새 시트로 전송되지 않도록 정리
+          clearPendingSyncQueues();
+        }
+
         if (typeof gasApiUrl !== 'undefined') gasApiUrl = decoded;
         safeStorage.setItem('lib_gas_url', decoded);
+        safeStorage.setItem('lib_last_gas_url', decoded);
         const inEl = document.getElementById('cfgGasUrlInput');
         if (inEl) inEl.value = decoded;
-        showToast('🔗 학교 전용 시트 연동 키가 감지되어 자동 동기화되었습니다.');
+
+        showToast(
+          isDifferentSchool
+            ? '🔄 다른 학교 시트 링크가 감지되어 이전 캐시와 대기 큐를 초기화하고 새로 연결했습니다.'
+            : '🔗 학교 전용 시트 연동 키가 감지되어 자동 동기화되었습니다.'
+        );
       } else {
         showToast('⚠️ 유효하지 않은 학교 시트 연동 링크입니다. URL을 확인해 주세요.');
       }
     }
 
     // 카카오톡 내부 브라우저는 외부 브라우저 전환 시 파라미터 유실을 막기 위해 쿼리 유지
-    if (!isKakaoTalkBrowser() && window.location.search) {
+    if (!isKakaoTalkBrowser() && window.location.search && window.location.origin && window.location.origin !== 'null') {
       const cleanUrl = window.location.origin + window.location.pathname;
       window.history.replaceState({}, document.title, cleanUrl);
     }
@@ -118,7 +289,7 @@ function initUrlParameters() {
   updateDynamicPwaManifest();
 }
 
-// 4. 모바일 하드웨어 뒤로가기(popstate) 모달·탭·종료 방어
+// 5. 모바일 하드웨어 뒤로가기(popstate) 모달·탭·종료 방어
 function initNavigationHistory() {
   try {
     if (!history.state) {
@@ -158,7 +329,7 @@ function initNavigationHistory() {
   });
 }
 
-// 5. PWA 홈 화면 설치 배너 및 프롬프트 엔진
+// 6. PWA 홈 화면 설치 배너 및 프롬프트 엔진
 function initPwaInstallEngine() {
   window.addEventListener('beforeinstallprompt', (e) => {
     e.preventDefault();
