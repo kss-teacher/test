@@ -144,8 +144,13 @@ function getKoreaTodayStr() {
 
 function parseDate(s) {
   if (!s) return new Date();
-  const p = s.split('-');
-  return new Date(parseInt(p[0], 10), parseInt(p[1], 10) - 1, parseInt(p[2], 10));
+  const p = String(s).trim().split('-');
+  if (p.length !== 3) return new Date();
+  const y = parseInt(p[0], 10);
+  const m = parseInt(p[1], 10);
+  const d = parseInt(p[2], 10);
+  if (isNaN(y) || isNaN(m) || isNaN(d)) return new Date();
+  return new Date(y, m - 1, d);
 }
 
 function normalizeTimeStr(t) {
@@ -158,12 +163,23 @@ function normalizeTimeStr(t) {
   return s;
 }
 
+// 해당 날짜가 속한 주의 월요일(UTC 00:00:00) 타임스탬프 반환 (주중 분할 및 DST 오차 방지)
+function getMondayUtcMs(dObj) {
+  const safeDate = (dObj instanceof Date && !isNaN(dObj.getTime())) ? dObj : new Date();
+  const utcMs = Date.UTC(safeDate.getFullYear(), safeDate.getMonth(), safeDate.getDate());
+  const utcDay = new Date(utcMs).getUTCDay(); // 0: 일, 1: 월, ..., 6: 토
+  const daysFromMonday = (utcDay === 0) ? 6 : (utcDay - 1);
+  return utcMs - daysFromMonday * 24 * 60 * 60 * 1000;
+}
+
 function calculateContinuousWeekCycle(curDate, bDateStr, bWeek, cType) {
-  const baseDate = parseDate(bDateStr || '2026-03-02');
-  const diffMs = curDate.getTime() - baseDate.getTime();
-  const diffWeeks = Math.floor(diffMs / (7 * 24 * 60 * 60 * 1000));
+  const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+  const curMondayMs = getMondayUtcMs(curDate);
+  const baseMondayMs = getMondayUtcMs(parseDate(bDateStr || '2026-03-02'));
+  const diffWeeks = Math.round((curMondayMs - baseMondayMs) / WEEK_MS);
   const limit = (cType === '1주') ? 1 : ((cType === '1달') ? 4 : 2);
-  let cycle = ((bWeek - 1 + diffWeeks) % limit);
+  const baseWeekNum = Math.max(1, parseInt(bWeek, 10) || 1);
+  let cycle = (baseWeekNum - 1 + diffWeeks) % limit;
   if (cycle < 0) cycle += limit;
   return cycle + 1;
 }
