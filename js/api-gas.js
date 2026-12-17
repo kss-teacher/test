@@ -3,17 +3,19 @@
 // =============================================================
 
 // 1. 구글 시트 전체 데이터 GET 동기화
-function fetchGasData() {
-  if (!gasApiUrl) return;
+function fetchGasData(silent = false) {
+  if (!gasApiUrl) return Promise.resolve();
   const statusBadge = document.getElementById('sheetConnectionStatusBadge');
-  if (statusBadge) {
+  if (statusBadge && !silent) {
     statusBadge.textContent = '통신 중...';
     statusBadge.className = 'text-[11px] font-bold px-2 py-0.5 rounded-md bg-amber-50 text-amber-700 animate-pulse';
   }
 
-  fetch(`${gasApiUrl}?action=getSystemData`)
+  return fetch(`${gasApiUrl}?action=getSystemData`)
     .then(res => res.json())
     .then(data => {
+      if (!data || typeof data !== 'object') return;
+
       if (data.spreadsheetUrl) {
         connectedSheetUrl = data.spreadsheetUrl;
         safeStorage.setItem('lib_connected_sheet_url', connectedSheetUrl);
@@ -57,6 +59,22 @@ function fetchGasData() {
         safeStorage.setItem('lib_cycle_base_week', String(cycleBaseWeek));
       }
 
+      if (Array.isArray(data.timeSlots) && data.timeSlots.length > 0) {
+        const normalizedSlots = data.timeSlots
+          .filter(s => s && typeof s === 'object' && (s.name || s.startTime))
+          .map((s, idx) => ({
+            id: s.id || `t_${idx + 1}`,
+            name: String(s.name || `시간대 ${idx + 1}`).trim(),
+            startTime: normalizeTimeStr(s.startTime || ''),
+            endTime: normalizeTimeStr(s.endTime || '')
+          }))
+          .filter(s => s.startTime);
+        if (normalizedSlots.length > 0) {
+          timeSlots = normalizedSlots;
+          safeStorage.setItem('lib_time_slots', JSON.stringify(timeSlots));
+        }
+      }
+
       if (Array.isArray(data.members)) {
         membersData = data.members;
         safeStorage.setItem('lib_cache_members', JSON.stringify(membersData));
@@ -67,9 +85,14 @@ function fetchGasData() {
         safeStorage.setItem('lib_cache_roster', JSON.stringify(rosterData));
       }
 
+      let hasServerOverrides = false;
       if (data.overrides && typeof data.overrides === 'object') {
-        overrideLog = data.overrides;
-        safeStorage.setItem('lib_cache_overrides', JSON.stringify(overrideLog));
+        hasServerOverrides = true;
+        window._latestServerOverrides = Array.isArray(data.overrides) ? {} : Object.assign({}, data.overrides);
+        if (typeof syncPendingOverridesWithServer !== 'function') {
+          overrideLog = window._latestServerOverrides;
+          safeStorage.setItem('lib_cache_overrides', JSON.stringify(overrideLog));
+        }
       }
 
       if (data.serverTodayKst) {
@@ -119,6 +142,9 @@ function fetchGasData() {
         }
         attendanceLog = mergedAttendance;
         safeStorage.setItem('lib_cache_attendance', JSON.stringify(attendanceLog));
+      }
+
+      if (hasServerOverrides || (data.attendance && typeof data.attendance === 'object')) {
         if (typeof syncPendingOverridesWithServer === 'function') syncPendingOverridesWithServer(true);
         if (typeof renderSosFloatingBanner === 'function') renderSosFloatingBanner();
       }
@@ -130,10 +156,12 @@ function fetchGasData() {
 
       if (typeof renderAllViews === 'function') renderAllViews();
       if (typeof updateDynamicPwaManifest === 'function') updateDynamicPwaManifest();
-      showToast('🟢 구글 스프레드시트 원본과 실시간 동기화되었습니다.');
+      if (!silent) {
+        showToast('🟢 구글 스프레드시트 원본과 실시간 동기화되었습니다.');
+      }
     })
     .catch(() => {
-      if (statusBadge) {
+      if (statusBadge && !silent) {
         statusBadge.textContent = '연결 대기';
         statusBadge.className = 'text-[11px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-500';
       }
@@ -163,15 +191,19 @@ function updateConnectedSheetUI() {
 function updateDedicatedShareUI() {
   const shareCard = document.getElementById('dedicatedSchoolShareCard');
   const urlInput = document.getElementById('dedicatedShareUrlInput');
-  if (!shareCard || !urlInput || !gasApiUrl) return;
+  const trimmedUrl = String(gasApiUrl || '').trim();
+  if (!shareCard || !urlInput || !trimmedUrl) return;
+  if (typeof isValidGasUrl === 'function' && !isValidGasUrl(trimmedUrl)) return;
 
-  const base64Gas = btoa(gasApiUrl);
-  const cleanOrigin = window.location.origin + window.location.pathname;
-  const fullShareUrl = `${cleanOrigin}?lib=${encodeURIComponent(base64Gas)}`;
+  try {
+    const base64Gas = btoa(trimmedUrl);
+    const cleanOrigin = window.location.origin + window.location.pathname;
+    const fullShareUrl = `${cleanOrigin}?lib=${encodeURIComponent(base64Gas)}`;
 
-  urlInput.value = fullShareUrl;
-  shareCard.classList.remove('hidden');
-  if (typeof updateDynamicPwaManifest === 'function') updateDynamicPwaManifest();
+    urlInput.value = fullShareUrl;
+    shareCard.classList.remove('hidden');
+    if (typeof updateDynamicPwaManifest === 'function') updateDynamicPwaManifest();
+  } catch (e) {}
 }
 
 // 3. 시트 엑셀 백업 및 연동 해제
@@ -208,6 +240,14 @@ function executeDisconnectConfirmed() {
   safeStorage.removeItem('lib_gas_url');
   safeStorage.removeItem('lib_connected_sheet_url');
   safeStorage.removeItem('lib_connected_sheet_id');
+  safeStorage.removeItem('lib_pending_overrides');
+  safeStorage.removeItem('lib_pending_attendance');
+
+  window._latestServerOverrides = null;
+  window._sosMemoryGuard = {};
+  window._sosCacheMemory = {};
+  window._knownSubstitutes = {};
+  if (typeof renderSosFloatingBanner === 'function') renderSosFloatingBanner();
 
   const inEl = document.getElementById('cfgGasUrlInput');
   if (inEl) inEl.value = '';
@@ -246,9 +286,13 @@ function saveGasUrlFromSettings() {
     showToast('Apps Script 웹 앱 URL을 입력해 주세요.');
     return;
   }
+  if (typeof isValidGasUrl === 'function' && !isValidGasUrl(val)) {
+    showToast('⚠️ 올바른 Google Apps Script 웹 앱 URL(https://script.google.com/...)을 입력해 주세요.');
+    return;
+  }
   gasApiUrl = val;
   safeStorage.setItem('lib_gas_url', gasApiUrl);
-  fetchGasData();
+  fetchGasData(false);
 }
 
 function copyBackendCodeToClipboard() {
