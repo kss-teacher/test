@@ -23,48 +23,50 @@
   <!-- 분리된 커스텀 스타일시트 -->
   <link rel="stylesheet" href="css/style.css">
 </head>
-<body class="bg-slate-100/70 text-slate-800 min-h-screen flex flex-col antialiased selection:bg-amber-100 selection:text-amber-900 pb-12 sm:pb-6">
+<body class="bg-slate-100/70 text-slate-800 min-h-screen flex flex-col antialiased selection:bg-amber-100 selection:text-amber-900 pb-16 md:pb-6">
 
   <!-- [상단 전역 헤더 및 네비게이션] -->
   <header class="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200/80 shadow-2xs">
-    <div class="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
-      <div class="flex items-center space-x-3 cursor-pointer" onclick="showTab('today')">
-        <div class="w-10 h-10 rounded-2xl bg-amber-500 text-white flex items-center justify-center text-lg shadow-xs shadow-amber-500/20">
+    <div class="max-w-6xl mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2">
+      <!-- 로고 및 기관명 (360px 화면에서 우측 메뉴와 충돌하지 않도록 min-w-0/shrink 적용) -->
+      <div class="flex items-center space-x-2.5 sm:space-x-3 cursor-pointer min-w-0 shrink" onclick="showTab('today')">
+        <div class="w-9 h-9 sm:w-10 sm:h-10 rounded-2xl bg-amber-500 text-white flex items-center justify-center text-base sm:text-lg shadow-xs shadow-amber-500/20 shrink-0">
           <i class="fa-solid fa-book-open-reader"></i>
         </div>
-        <div>
+        <div class="min-w-0">
           <div class="flex items-center space-x-1.5">
-            <span class="font-extrabold text-lg text-slate-900 tracking-tight">꿈빛</span>
-            <span class="text-[10px] font-bold px-1.5 py-0.5 bg-amber-50 text-amber-700 rounded-md border border-amber-200/60 font-mono">v1.19</span>
+            <span class="font-extrabold text-base sm:text-lg text-slate-900 tracking-tight whitespace-nowrap">꿈빛</span>
+            <span class="text-[10px] font-bold px-1.5 py-0.5 bg-amber-50 text-amber-700 rounded-md border border-amber-200/60 font-mono shrink-0">v1.19</span>
           </div>
-          <p id="topBarOrgName" class="text-xs text-slate-500 font-medium truncate max-w-[140px] sm:max-w-xs">꿈빛도서관</p>
+          <p id="topBarOrgName" class="text-xs text-slate-500 font-medium truncate max-w-[128px] sm:max-w-xs">꿈빛도서관</p>
         </div>
       </div>
 
       <!-- 데스크톱 탭 버튼 -->
-      <nav class="hidden md:flex items-center space-x-1 bg-slate-100 p-1 rounded-xl text-xs font-bold text-slate-600">
-        <button onclick="showTab('today')" id="navTab-today" class="px-3.5 py-2 rounded-lg transition-all bg-white text-slate-900 shadow-2xs">당일 현황</button>
-        <button onclick="showTab('calendar')" id="navTab-calendar" class="px-3.5 py-2 rounded-lg transition-all hover:text-slate-900">월별 캘린더</button>
-        <button onclick="showTab('roster')" id="navTab-roster" class="px-3.5 py-2 rounded-lg transition-all hover:text-slate-900">상세 순번표</button>
-        <button onclick="showTab('my')" id="navTab-my" class="px-3.5 py-2 rounded-lg transition-all hover:text-slate-900">내 정보</button>
-        <button onclick="showTab('admin')" id="navTab-admin" class="px-3.5 py-2 rounded-lg transition-all hover:text-slate-900 flex items-center space-x-1">
+      <nav class="hidden md:flex items-center space-x-1 bg-slate-100 p-1 rounded-xl text-xs font-bold text-slate-600 shrink-0">
+        <button type="button" onclick="showTab('today')" id="navTab-today" class="px-3.5 py-2 rounded-lg transition-all bg-white text-slate-900 shadow-2xs whitespace-nowrap">당일 현황</button>
+        <button type="button" onclick="showTab('calendar')" id="navTab-calendar" class="px-3.5 py-2 rounded-lg transition-all hover:text-slate-900 whitespace-nowrap">월별 캘린더</button>
+        <button type="button" onclick="showTab('roster')" id="navTab-roster" class="px-3.5 py-2 rounded-lg transition-all hover:text-slate-900 whitespace-nowrap">상세 순번표</button>
+        <button type="button" onclick="showTab('my')" id="navTab-my" class="px-3.5 py-2 rounded-lg transition-all hover:text-slate-900 whitespace-nowrap">내 정보</button>
+        <button type="button" onclick="showTab('admin')" id="navTab-admin" class="px-3.5 py-2 rounded-lg transition-all hover:text-slate-900 flex items-center space-x-1 whitespace-nowrap">
           <i class="fa-solid fa-gear text-[11px]"></i>
           <span>도서관 설정</span>
         </button>
       </nav>
 
       <!-- 우측 빠른 메뉴 -->
-      <div class="flex items-center space-x-2">
-        <button onclick="openModal('manualModal')" class="p-2 text-slate-500 hover:text-amber-600 hover:bg-amber-50 rounded-xl transition-colors text-xs font-bold flex items-center space-x-1" title="시스템 이용 설명서">
+      <div class="flex items-center space-x-1.5 sm:space-x-2 shrink-0">
+        <button type="button" onclick="openModal('manualModal')" class="p-2 text-slate-500 hover:text-amber-600 hover:bg-amber-50 rounded-xl transition-colors text-xs font-bold flex items-center space-x-1 shrink-0 whitespace-nowrap" title="시스템 이용 설명서">
           <i class="fa-regular fa-circle-question text-base"></i>
           <span class="hidden sm:inline">설명서</span>
         </button>
-        <div id="currentUserBadge" class="hidden sm:flex items-center space-x-1 text-xs px-2.5 py-1.5 bg-amber-50 border border-amber-200 text-amber-900 rounded-xl font-bold cursor-pointer" onclick="openModal('coverModal')">
-          <i class="fa-solid fa-user-check text-amber-600"></i>
-          <span id="currentUserNameText">본인인증</span>
+        <!-- js/views-volunteer.js의 updateUserBadgeUI()와 동일한 hidden sm:flex 정합성 유지 -->
+        <div id="currentUserBadge" class="hidden sm:flex items-center space-x-1 text-xs px-2.5 py-1.5 bg-amber-50 border border-amber-200 text-amber-900 rounded-xl font-bold cursor-pointer max-w-[92px] sm:max-w-[140px] lg:max-w-[200px] min-w-0 shrink-0" onclick="openModal('coverModal')" title="본인 확인 및 사용자 전환">
+          <i class="fa-solid fa-user-check text-amber-600 shrink-0"></i>
+          <span id="currentUserNameText" class="truncate">본인인증</span>
         </div>
-        <button id="adminLoginHeaderBtn" onclick="handleAdminHeaderButtonClick()" class="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition-colors shadow-2xs flex items-center space-x-1.5">
-          <i class="fa-solid fa-lock text-[11px]"></i>
+        <button type="button" id="adminLoginHeaderBtn" onclick="handleAdminHeaderButtonClick()" class="px-2.5 sm:px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition-colors shadow-2xs flex items-center space-x-1.5 shrink-0 whitespace-nowrap">
+          <i class="fa-solid fa-lock text-[11px] shrink-0"></i>
           <span id="adminHeaderBtnText">관리자</span>
         </button>
       </div>
@@ -73,23 +75,23 @@
 
   <!-- 모바일 하단 플로팅 탭바 -->
   <nav class="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 py-1.5 px-3 flex justify-around items-center text-[10px] font-bold text-slate-500 shadow-lg">
-    <button onclick="showTab('today')" id="mNavTab-today" class="flex flex-col items-center space-y-0.5 text-amber-600">
+    <button type="button" onclick="showTab('today')" id="mNavTab-today" class="flex flex-col items-center space-y-0.5 text-amber-600 whitespace-nowrap">
       <i class="fa-solid fa-calendar-day text-base"></i>
       <span>당일현황</span>
     </button>
-    <button onclick="showTab('calendar')" id="mNavTab-calendar" class="flex flex-col items-center space-y-0.5">
+    <button type="button" onclick="showTab('calendar')" id="mNavTab-calendar" class="flex flex-col items-center space-y-0.5 whitespace-nowrap">
       <i class="fa-regular fa-calendar text-base"></i>
       <span>캘린더</span>
     </button>
-    <button onclick="showTab('roster')" id="mNavTab-roster" class="flex flex-col items-center space-y-0.5">
+    <button type="button" onclick="showTab('roster')" id="mNavTab-roster" class="flex flex-col items-center space-y-0.5 whitespace-nowrap">
       <i class="fa-solid fa-table-list text-base"></i>
       <span>순번표</span>
     </button>
-    <button onclick="showTab('my')" id="mNavTab-my" class="flex flex-col items-center space-y-0.5">
+    <button type="button" onclick="showTab('my')" id="mNavTab-my" class="flex flex-col items-center space-y-0.5 whitespace-nowrap">
       <i class="fa-regular fa-user text-base"></i>
       <span>내정보</span>
     </button>
-    <button onclick="showTab('admin')" id="mNavTab-admin" class="flex flex-col items-center space-y-0.5">
+    <button type="button" onclick="showTab('admin')" id="mNavTab-admin" class="flex flex-col items-center space-y-0.5 whitespace-nowrap">
       <i class="fa-solid fa-sliders text-base"></i>
       <span>설정</span>
     </button>
@@ -104,26 +106,26 @@
 
       <div class="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 shadow-xs flex flex-wrap items-center justify-between gap-3">
         <div class="flex items-center space-x-2">
-          <button onclick="changeCurrentDate(-1)" class="w-9 h-9 rounded-xl border border-slate-200 hover:bg-slate-50 flex items-center justify-center text-slate-600 transition-colors">
+          <button type="button" onclick="changeCurrentDate(-1)" class="w-9 h-9 rounded-xl border border-slate-200 hover:bg-slate-50 flex items-center justify-center text-slate-600 transition-colors" aria-label="이전 날짜">
             <i class="fa-solid fa-chevron-left text-xs"></i>
           </button>
           <input type="date" id="currentDateInput" onchange="onDateInputChange(this.value)" class="p-2 text-xs sm:text-sm font-bold border border-slate-200 rounded-xl bg-slate-50/70 focus:outline-none focus:ring-2 focus:ring-amber-500/20 text-slate-800">
-          <button onclick="changeCurrentDate(1)" class="w-9 h-9 rounded-xl border border-slate-200 hover:bg-slate-50 flex items-center justify-center text-slate-600 transition-colors">
+          <button type="button" onclick="changeCurrentDate(1)" class="w-9 h-9 rounded-xl border border-slate-200 hover:bg-slate-50 flex items-center justify-center text-slate-600 transition-colors" aria-label="다음 날짜">
             <i class="fa-solid fa-chevron-right text-xs"></i>
           </button>
-          <button onclick="setTodayDate()" class="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-colors">오늘</button>
+          <button type="button" onclick="setTodayDate()" class="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-colors whitespace-nowrap">오늘</button>
         </div>
 
         <div id="todayStatusBadge" class="text-xs font-bold px-3 py-1.5 rounded-xl bg-amber-50 text-amber-700 border border-amber-200/60 flex items-center space-x-1.5">
           <span class="w-2 h-2 rounded-full bg-amber-500 animate-pulse"></span>
-          <span id="todayStatusText">1주차 활동일</span>
+          <span id="todayStatusText">일정 확인 중...</span>
         </div>
       </div>
 
       <div id="todaySlotsContainer" class="space-y-4"></div>
 
       <div class="flex justify-end pt-2">
-        <button onclick="printDailyLog()" class="px-4 py-2.5 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-colors shadow-2xs flex items-center space-x-1.5">
+        <button type="button" onclick="printDailyLog()" class="px-4 py-2.5 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-colors shadow-2xs flex items-center space-x-1.5">
           <i class="fa-solid fa-print text-slate-500"></i>
           <span>오늘의 도서관 봉사 일일 활동일지 인쇄</span>
         </button>
@@ -134,19 +136,19 @@
     <div id="tabContent-calendar" class="hidden space-y-4">
       <div class="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 shadow-xs flex flex-wrap items-center justify-between gap-3">
         <div class="flex items-center space-x-3">
-          <button onclick="changeCalendarMonth(-1)" class="w-9 h-9 rounded-xl border border-slate-200 hover:bg-slate-50 flex items-center justify-center text-slate-600">
+          <button type="button" onclick="changeCalendarMonth(-1)" class="w-9 h-9 rounded-xl border border-slate-200 hover:bg-slate-50 flex items-center justify-center text-slate-600" aria-label="이전 달">
             <i class="fa-solid fa-chevron-left text-xs"></i>
           </button>
-          <h3 id="calendarMonthTitle" class="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight">2026년 11월</h3>
-          <button onclick="changeCalendarMonth(1)" class="w-9 h-9 rounded-xl border border-slate-200 hover:bg-slate-50 flex items-center justify-center text-slate-600">
+          <h3 id="calendarMonthTitle" class="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight whitespace-nowrap">달력 로딩 중...</h3>
+          <button type="button" onclick="changeCalendarMonth(1)" class="w-9 h-9 rounded-xl border border-slate-200 hover:bg-slate-50 flex items-center justify-center text-slate-600" aria-label="다음 달">
             <i class="fa-solid fa-chevron-right text-xs"></i>
           </button>
-          <button onclick="setCalendarToThisMonth()" class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold">이번 달</button>
+          <button type="button" onclick="setCalendarToThisMonth()" class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold whitespace-nowrap">이번 달</button>
         </div>
 
-        <button id="exportCalendarToGasBtn" onclick="exportCurrentCalendarToGoogleSheet()" class="hidden px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-colors shadow-2xs flex items-center space-x-1.5">
+        <button type="button" id="exportCalendarToGasBtn" onclick="exportCurrentCalendarToGoogleSheet()" class="hidden px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-colors shadow-2xs flex items-center space-x-1.5">
           <i class="fa-solid fa-table text-emerald-200"></i>
-          <span id="exportCalendarBtnText">📊 구글 시트에 11월 배정표 탭 생성</span>
+          <span id="exportCalendarBtnText">📊 구글 시트에 배정표 탭 생성</span>
         </button>
       </div>
 
@@ -167,13 +169,10 @@
     <!-- 3. [상세 순번표] 탭 -->
     <div id="tabContent-roster" class="hidden space-y-4">
       <div class="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 shadow-xs flex flex-wrap items-center justify-between gap-3">
-        <div class="flex items-center space-x-2">
-          <span class="text-xs font-bold text-slate-700">주차 필터:</span>
-          <div id="rosterWeekFilterGroup" class="flex space-x-1">
-            <button onclick="filterRosterByWeek(0)" id="rosterFilter-0" class="px-3 py-1.5 text-xs font-bold rounded-lg bg-slate-900 text-white">전체</button>
-            <button onclick="filterRosterByWeek(1)" id="rosterFilter-1" class="px-3 py-1.5 text-xs font-bold rounded-lg bg-slate-100 text-slate-600 hover:bg-slate-200">1주차</button>
-            <button onclick="filterRosterByWeek(2)" id="rosterFilter-2" class="px-3 py-1.5 text-xs font-bold rounded-lg bg-slate-100 text-slate-600 hover:bg-slate-200">2주차</button>
-          </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="text-xs font-bold text-slate-700 shrink-0">주차 필터:</span>
+          <!-- js/views-volunteer.js의 renderRosterWeekFilterButtons()가 운영 주기(1주/2주/1달)에 맞춰 동적 렌더링 -->
+          <div id="rosterWeekFilterGroup" class="flex flex-wrap gap-1"></div>
         </div>
 
         <div class="flex items-center space-x-2 w-full sm:w-auto">
@@ -200,17 +199,17 @@
     <!-- 4. [내 정보] 탭 -->
     <div id="tabContent-my" class="hidden space-y-5">
       <div class="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
-        <div class="flex items-center justify-between border-b border-slate-100 pb-3">
-          <div class="flex items-center space-x-3">
-            <div class="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center text-xl shadow-2xs">
+        <div class="flex items-center justify-between border-b border-slate-100 pb-3 gap-3">
+          <div class="flex items-center space-x-3 min-w-0">
+            <div class="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center text-xl shadow-2xs shrink-0">
               <i class="fa-solid fa-id-card-clip"></i>
             </div>
-            <div>
-              <h3 class="font-bold text-base text-slate-900 tracking-tight" id="myProfileName">김도서 위원님</h3>
-              <p class="text-xs text-slate-500" id="myProfilePhone">연락처: 010-****-5678</p>
+            <div class="min-w-0">
+              <h3 class="font-bold text-base text-slate-900 tracking-tight truncate" id="myProfileName">미등록 위원</h3>
+              <p class="text-xs text-slate-500" id="myProfilePhone">연락처 뒷자리: ****</p>
             </div>
           </div>
-          <button onclick="resetGateUser()" class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-bold rounded-xl transition-colors">다른 위원으로 전환</button>
+          <button type="button" onclick="resetGateUser()" class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-bold rounded-xl transition-colors shrink-0 whitespace-nowrap">다른 위원으로 전환</button>
         </div>
 
         <div class="space-y-2">
@@ -228,23 +227,23 @@
 
       <!-- 아코디언 1: 구글 시트 연동 -->
       <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden transition-all">
-        <button type="button" onclick="toggleAdminSection(1)" class="w-full p-4 sm:p-5 flex items-center justify-between text-left hover:bg-slate-50/70 transition-colors">
-          <div class="flex items-center space-x-3">
-            <span class="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center text-sm font-bold shadow-2xs">1</span>
-            <div>
+        <button type="button" onclick="toggleAdminSection(1)" class="w-full p-4 sm:p-5 flex items-center justify-between text-left hover:bg-slate-50/70 transition-colors gap-2">
+          <div class="flex items-center space-x-3 min-w-0">
+            <span class="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center text-sm font-bold shadow-2xs shrink-0">1</span>
+            <div class="min-w-0">
               <h4 class="font-extrabold text-sm sm:text-base text-slate-900">1. 구글 시트 연동</h4>
-              <p class="text-xs text-slate-500">Google Spreadsheet 및 Apps Script 원격 데이터베이스 연결</p>
+              <p class="text-xs text-slate-500 truncate">Google Spreadsheet 및 Apps Script 원격 데이터베이스 연결</p>
             </div>
           </div>
-          <div class="flex items-center space-x-2">
-            <span id="sheetConnectionStatusBadge" class="text-[11px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-500">미연동</span>
+          <div class="flex items-center space-x-2 shrink-0">
+            <span id="sheetConnectionStatusBadge" class="text-[11px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-500 whitespace-nowrap">미연동</span>
             <i id="accordionIcon-1" class="fa-solid fa-chevron-down text-slate-400 text-xs transition-transform duration-200"></i>
           </div>
         </button>
 
         <div id="accordionBody-1" class="hidden p-5 border-t border-slate-100 space-y-5 bg-slate-50/30">
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <a href="https://sheets.new" target="_blank" class="p-3 bg-white hover:bg-emerald-50/50 border border-slate-200 rounded-xl text-left transition-colors flex items-center space-x-3 group">
+            <a href="https://sheets.new" target="_blank" rel="noopener noreferrer" class="p-3 bg-white hover:bg-emerald-50/50 border border-slate-200 rounded-xl text-left transition-colors flex items-center space-x-3 group">
               <span class="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center text-xs font-bold shrink-0">01</span>
               <div>
                 <p class="text-xs font-bold text-slate-800 group-hover:text-emerald-700">STEP 01. 새 시트</p>
@@ -270,22 +269,22 @@
           <div class="space-y-2">
             <label class="block text-xs font-bold text-slate-700">STEP 04. Apps Script 웹 앱 URL (/exec)</label>
             <div class="flex space-x-2">
-              <input type="url" id="cfgGasUrlInput" placeholder="https://script.google.com/macros/s/.../exec" class="flex-grow p-2.5 text-xs border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500/20 bg-white">
-              <button type="button" onclick="saveGasUrlFromSettings()" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-2xs transition-colors shrink-0">연동 저장</button>
+              <input type="url" id="cfgGasUrlInput" placeholder="https://script.google.com/macros/s/.../exec" class="flex-grow min-w-0 p-2.5 text-xs border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500/20 bg-white">
+              <button type="button" onclick="saveGasUrlFromSettings()" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-2xs transition-colors shrink-0 whitespace-nowrap">연동 저장</button>
             </div>
           </div>
 
           <div id="connectedSheetCard" class="hidden p-3.5 rounded-xl bg-white border border-emerald-200 flex flex-wrap items-center justify-between gap-2">
-            <div class="flex items-center space-x-2">
-              <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
-              <span class="text-xs font-bold text-slate-800" id="connectedSheetName">연결됨: 구글 스프레드시트</span>
+            <div class="flex items-center space-x-2 min-w-0">
+              <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse shrink-0"></span>
+              <span class="text-xs font-bold text-slate-800 truncate" id="connectedSheetName">연결됨: 구글 스프레드시트</span>
             </div>
-            <div class="flex items-center space-x-2">
-              <a id="connectedSheetLink" href="#" target="_blank" class="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-lg text-xs font-bold transition-colors inline-flex items-center space-x-1">
+            <div class="flex items-center space-x-2 shrink-0">
+              <a id="connectedSheetLink" href="#" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-lg text-xs font-bold transition-colors inline-flex items-center space-x-1 whitespace-nowrap">
                 <i class="fa-solid fa-arrow-up-right-from-square text-[10px]"></i>
                 <span>시트 새창 열기</span>
               </a>
-              <button type="button" onclick="triggerSetupSheetsFromUI()" class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition-colors shadow-2xs inline-flex items-center space-x-1">
+              <button type="button" onclick="triggerSetupSheetsFromUI()" class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition-colors shadow-2xs inline-flex items-center space-x-1 whitespace-nowrap">
                 <i class="fa-solid fa-wand-magic-sparkles text-[10px]"></i>
                 <span>5대 탭 자동 구성</span>
               </button>
@@ -294,12 +293,12 @@
 
           <!-- 봉사위원 전용 배포 센터 -->
           <div id="dedicatedSchoolShareCard" class="hidden p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-indigo-50/90 via-white to-purple-50/60 border border-indigo-200 shadow-2xs space-y-3.5">
-            <div class="flex items-center justify-between">
-              <div class="flex items-center space-x-2.5">
-                <span class="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center text-xs font-bold shadow-2xs">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center space-x-2.5 min-w-0">
+                <span class="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center text-xs font-bold shadow-2xs shrink-0">
                   <i class="fa-solid fa-share-nodes"></i>
                 </span>
-                <div>
+                <div class="min-w-0">
                   <h5 class="text-xs sm:text-sm font-extrabold text-indigo-950">우리 학교 봉사위원 전용 배포 센터</h5>
                   <p class="text-[11px] text-indigo-700/80">봉사위원들이 이 링크로 접속하면 자동으로 우리 학교 시트와 연동됩니다.</p>
                 </div>
@@ -310,8 +309,8 @@
             <div class="space-y-1.5">
               <label class="block text-[11px] font-bold text-indigo-900">학교 전용 접속 URL (Base64 시트키 내장)</label>
               <div class="flex space-x-1.5">
-                <input type="text" id="dedicatedShareUrlInput" readonly class="flex-grow p-2.5 text-xs border border-indigo-200 rounded-xl bg-white font-mono text-slate-700 select-all focus:outline-none" onclick="this.select()">
-                <button type="button" onclick="copyDedicatedUrlOnly()" class="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition-colors shrink-0 shadow-2xs flex items-center space-x-1.5">
+                <input type="text" id="dedicatedShareUrlInput" readonly class="flex-grow min-w-0 p-2.5 text-xs border border-indigo-200 rounded-xl bg-white font-mono text-slate-700 select-all focus:outline-none" onclick="this.select()">
+                <button type="button" onclick="copyDedicatedUrlOnly()" class="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition-colors shrink-0 shadow-2xs flex items-center space-x-1.5 whitespace-nowrap">
                   <i class="fa-regular fa-copy"></i>
                   <span>주소 복사</span>
                 </button>
@@ -332,12 +331,12 @@
 
           <!-- 신학기 시트 보존 및 새 학년 전환 센터 -->
           <div id="semesterLifecycleCard" class="p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-rose-50/70 via-white to-amber-50/50 border border-rose-200/90 shadow-2xs space-y-3">
-            <div class="flex items-center justify-between">
-              <div class="flex items-center space-x-2.5">
-                <span class="w-8 h-8 rounded-xl bg-rose-100 text-rose-700 flex items-center justify-center text-xs font-bold shadow-2xs">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center space-x-2.5 min-w-0">
+                <span class="w-8 h-8 rounded-xl bg-rose-100 text-rose-700 flex items-center justify-center text-xs font-bold shadow-2xs shrink-0">
                   <i class="fa-solid fa-arrows-rotate"></i>
                 </span>
-                <div>
+                <div class="min-w-0">
                   <h5 class="text-xs sm:text-sm font-extrabold text-slate-900">🌸 신학기 시트 보존 및 새 학년 전환 센터</h5>
                   <p class="text-[11px] text-slate-500">새 학년을 시작할 때 기존 시트를 엑셀로 백업 보존하고 연동을 안전하게 전환합니다.</p>
                 </div>
@@ -356,11 +355,11 @@
               </button>
             </div>
 
-            <div class="pt-2 border-t border-rose-100 flex items-center justify-between">
+            <div class="pt-2 border-t border-rose-100 flex flex-wrap items-center justify-between gap-2">
               <div class="text-[11px] text-slate-500">
                 <span>기존 시트 내용을 비우고 재사용하시겠습니까?</span>
               </div>
-              <button type="button" onclick="openResetModal()" class="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg text-xs font-bold transition-colors">⚠️ 시트 데이터 초기화</button>
+              <button type="button" onclick="openResetModal()" class="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg text-xs font-bold transition-colors whitespace-nowrap">⚠️ 시트 데이터 초기화</button>
             </div>
           </div>
         </div>
@@ -368,16 +367,16 @@
 
       <!-- 아코디언 2: 계정 관리 -->
       <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden transition-all">
-        <button type="button" onclick="toggleAdminSection(2)" class="w-full p-4 sm:p-5 flex items-center justify-between text-left hover:bg-slate-50/70 transition-colors">
-          <div class="flex items-center space-x-3">
-            <span class="w-8 h-8 rounded-xl bg-purple-50 text-purple-600 flex items-center justify-center text-sm font-bold shadow-2xs">2</span>
-            <div>
+        <button type="button" onclick="toggleAdminSection(2)" class="w-full p-4 sm:p-5 flex items-center justify-between text-left hover:bg-slate-50/70 transition-colors gap-2">
+          <div class="flex items-center space-x-3 min-w-0">
+            <span class="w-8 h-8 rounded-xl bg-purple-50 text-purple-600 flex items-center justify-center text-sm font-bold shadow-2xs shrink-0">2</span>
+            <div class="min-w-0">
               <h4 class="font-extrabold text-sm sm:text-base text-slate-900">2. 계정 관리</h4>
-              <p class="text-xs text-slate-500">사서교사 / 관리자 계정 아이디 및 비밀번호 설정</p>
+              <p class="text-xs text-slate-500 truncate">사서교사 / 관리자 계정 아이디 및 비밀번호 설정</p>
             </div>
           </div>
-          <div class="flex items-center space-x-2">
-            <span class="text-[11px] font-bold px-2 py-0.5 rounded-md bg-purple-50 text-purple-700">시트 동기화</span>
+          <div class="flex items-center space-x-2 shrink-0">
+            <span class="text-[11px] font-bold px-2 py-0.5 rounded-md bg-purple-50 text-purple-700 whitespace-nowrap">시트 동기화</span>
             <i id="accordionIcon-2" class="fa-solid fa-chevron-down text-slate-400 text-xs transition-transform duration-200"></i>
           </div>
         </button>
@@ -408,16 +407,16 @@
 
       <!-- 아코디언 3: 기본 설정 -->
       <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden transition-all">
-        <button type="button" onclick="toggleAdminSection(3)" class="w-full p-4 sm:p-5 flex items-center justify-between text-left hover:bg-slate-50/70 transition-colors">
-          <div class="flex items-center space-x-3">
-            <span class="w-8 h-8 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center text-sm font-bold shadow-2xs">3</span>
-            <div>
+        <button type="button" onclick="toggleAdminSection(3)" class="w-full p-4 sm:p-5 flex items-center justify-between text-left hover:bg-slate-50/70 transition-colors gap-2">
+          <div class="flex items-center space-x-3 min-w-0">
+            <span class="w-8 h-8 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center text-sm font-bold shadow-2xs shrink-0">3</span>
+            <div class="min-w-0">
               <h4 class="font-extrabold text-sm sm:text-base text-slate-900">3. 기본 설정</h4>
-              <p class="text-xs text-slate-500">운영 요일, N인 정원, 시간대 빌더 및 순번 설정</p>
+              <p class="text-xs text-slate-500 truncate">운영 요일, N인 정원, 시간대 빌더 및 순번 설정</p>
             </div>
           </div>
-          <div class="flex items-center space-x-2">
-            <span class="text-[11px] font-bold px-2 py-0.5 rounded-md bg-amber-50 text-amber-700 font-mono">v1.19 가변</span>
+          <div class="flex items-center space-x-2 shrink-0">
+            <span class="text-[11px] font-bold px-2 py-0.5 rounded-md bg-amber-50 text-amber-700 font-mono whitespace-nowrap">v1.19 가변</span>
             <i id="accordionIcon-3" class="fa-solid fa-chevron-up text-slate-400 text-xs transition-transform duration-200"></i>
           </div>
         </button>
@@ -491,12 +490,12 @@
 
           <!-- 운영 시간 설정 -->
           <div class="p-4 rounded-xl bg-white border border-slate-200 space-y-3">
-            <div class="flex items-center justify-between">
+            <div class="flex items-center justify-between gap-2">
               <div>
                 <h5 class="text-xs font-bold text-slate-800">운영 시간</h5>
                 <p class="text-[11px] text-slate-500">도서관 일과표에 맞춰 설정</p>
               </div>
-              <button type="button" onclick="showAddTimeSlotRow()" class="px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-xs font-bold transition-all shadow-2xs flex items-center space-x-1">
+              <button type="button" onclick="showAddTimeSlotRow()" class="px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-xs font-bold transition-all shadow-2xs flex items-center space-x-1 shrink-0 whitespace-nowrap">
                 <i class="fa-solid fa-plus text-[10px]"></i>
                 <span>순번 추가</span>
               </button>
@@ -542,9 +541,9 @@
 
           <!-- 순번 설정 -->
           <div class="p-4 rounded-xl bg-white border border-slate-200 space-y-3">
-            <div class="flex items-center justify-between">
+            <div class="flex items-center justify-between gap-2">
               <h5 class="text-xs font-bold text-slate-800">순번 설정</h5>
-              <button type="button" onclick="setCycleCalibrationToCurrentWeek()" class="text-xs text-amber-600 font-bold hover:underline">주 단위 자동 설정</button>
+              <button type="button" onclick="setCycleCalibrationToCurrentWeek()" class="text-xs text-amber-600 font-bold hover:underline whitespace-nowrap">주 단위 자동 설정</button>
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
@@ -572,16 +571,16 @@
 
       <!-- 아코디언 4: 봉사단 관리 -->
       <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden transition-all">
-        <button type="button" onclick="toggleAdminSection(4)" class="w-full p-4 sm:p-5 flex items-center justify-between text-left hover:bg-slate-50/70 transition-colors">
-          <div class="flex items-center space-x-3">
-            <span class="w-8 h-8 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center text-sm font-bold shadow-2xs">4</span>
-            <div>
+        <button type="button" onclick="toggleAdminSection(4)" class="w-full p-4 sm:p-5 flex items-center justify-between text-left hover:bg-slate-50/70 transition-colors gap-2">
+          <div class="flex items-center space-x-3 min-w-0">
+            <span class="w-8 h-8 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center text-sm font-bold shadow-2xs shrink-0">4</span>
+            <div class="min-w-0">
               <h4 class="font-extrabold text-sm sm:text-base text-slate-900">4. 봉사단 인원 관리</h4>
-              <p class="text-xs text-slate-500">명부 관리, 봉사 일정, 엑셀 파일</p>
+              <p class="text-xs text-slate-500 truncate">명부 관리, 봉사 일정, 엑셀 파일</p>
             </div>
           </div>
-          <div class="flex items-center space-x-2">
-            <span class="text-[11px] font-bold px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 font-mono">인원/일정/엑셀</span>
+          <div class="flex items-center space-x-2 shrink-0">
+            <span class="text-[11px] font-bold px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 font-mono whitespace-nowrap">인원/일정/엑셀</span>
             <i id="accordionIcon-4" class="fa-solid fa-chevron-down text-slate-400 text-xs transition-transform duration-200"></i>
           </div>
         </button>
@@ -670,7 +669,7 @@
 
       <div class="my-6">
         <!-- 1회차 최초 방문자 등록 폼 -->
-        <div id="gateFirstVisitorSec" class="space-y-3 bg-slate-50/80 border border-slate-200/80 rounded-2xl p-4.5">
+        <div id="gateFirstVisitorSec" class="space-y-3 bg-slate-50/80 border border-slate-200/80 rounded-2xl p-4 sm:p-5">
           <div class="text-center">
             <h3 class="text-xs font-bold text-slate-800">봉사위원 본인 확인 및 등록</h3>
             <p class="text-[11px] text-slate-500 mt-0.5">최초 1회 본인 정보를 등록하면 다음부터 바로 입장합니다.</p>
@@ -682,7 +681,7 @@
             </div>
             <div>
               <label class="text-[11px] font-bold text-slate-700 block mb-1">전화번호 끝 4자리</label>
-              <input type="password" maxlength="4" id="gatePhoneLast4" placeholder="예: 5678" class="w-full p-2.5 text-xs rounded-xl bg-white border border-slate-200 text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-500/20 text-center tracking-widest font-bold">
+              <input type="password" inputmode="numeric" pattern="[0-9]*" maxlength="4" id="gatePhoneLast4" placeholder="예: 5678" class="w-full p-2.5 text-xs rounded-xl bg-white border border-slate-200 text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-500/20 text-center tracking-widest font-bold">
             </div>
             <label class="flex items-start space-x-2 pt-1 text-[11px] text-slate-600 cursor-pointer">
               <input type="checkbox" id="gateConsentCheck" class="mt-0.5 rounded text-amber-500 focus:ring-0">
@@ -733,7 +732,7 @@
           </div>
           <h3 class="font-bold text-sm text-slate-900">도서관 관리자 인증</h3>
         </div>
-        <button type="button" onclick="closeModal('adminLoginModal')" class="text-slate-400 hover:text-slate-600">
+        <button type="button" onclick="closeModal('adminLoginModal')" class="text-slate-400 hover:text-slate-600" aria-label="닫기">
           <i class="fa-solid fa-xmark"></i>
         </button>
       </div>
@@ -769,7 +768,7 @@
           <i class="fa-solid fa-triangle-exclamation text-rose-500"></i>
           <span>봉사 대타 긴급 요청</span>
         </h3>
-        <button type="button" onclick="closeModal('substituteRequestModal')" class="text-slate-400 hover:text-slate-600">
+        <button type="button" onclick="closeModal('substituteRequestModal')" class="text-slate-400 hover:text-slate-600" aria-label="닫기">
           <i class="fa-solid fa-xmark"></i>
         </button>
       </div>
@@ -795,7 +794,7 @@
           <i class="fa-solid fa-hand-holding-heart text-blue-600"></i>
           <span>대타 자원 확인</span>
         </h3>
-        <button type="button" onclick="closeModal('substituteAcceptModal')" class="text-slate-400 hover:text-slate-600">
+        <button type="button" onclick="closeModal('substituteAcceptModal')" class="text-slate-400 hover:text-slate-600" aria-label="닫기">
           <i class="fa-solid fa-xmark"></i>
         </button>
       </div>
@@ -823,7 +822,7 @@
           </span>
           <h3 class="font-bold text-base text-slate-900">1. 봉사위원 명부 관리</h3>
         </div>
-        <button type="button" onclick="closeModal('membersModal')" class="text-slate-400 hover:text-slate-600 text-lg">
+        <button type="button" onclick="closeModal('membersModal')" class="text-slate-400 hover:text-slate-600 text-lg" aria-label="닫기">
           <i class="fa-solid fa-xmark"></i>
         </button>
       </div>
@@ -869,12 +868,12 @@
             <p class="text-xs text-slate-500">운영 주기에 따라 각 요일 및 시간대별 봉사위원을 배정합니다.</p>
           </div>
         </div>
-        <button type="button" onclick="closeModal('scheduleAssignmentModal')" class="text-slate-400 hover:text-slate-600 text-lg">
+        <button type="button" onclick="closeModal('scheduleAssignmentModal')" class="text-slate-400 hover:text-slate-600 text-lg" aria-label="닫기">
           <i class="fa-solid fa-xmark"></i>
         </button>
       </div>
       <div class="flex items-center justify-between flex-wrap gap-2 pt-1">
-        <div id="scheduleAssignWeekTabs" class="flex items-center space-x-1.5"></div>
+        <div id="scheduleAssignWeekTabs" class="flex flex-wrap items-center gap-1.5"></div>
         <span id="scheduleAssignCycleInfo" class="text-xs font-bold text-slate-500 bg-slate-100 px-2.5 py-1 rounded-lg">주기 로딩 중...</span>
       </div>
       <div class="flex-grow overflow-y-auto border border-slate-200 rounded-xl">
@@ -890,9 +889,9 @@
           <tbody id="scheduleAssignTableBody" class="divide-y divide-slate-100"></tbody>
         </table>
       </div>
-      <div class="flex items-center justify-between pt-2 border-t border-slate-100 text-xs">
+      <div class="flex items-center justify-between pt-2 border-t border-slate-100 text-xs gap-2">
         <span class="text-slate-400">※ 변경 사항은 상세 순번표와 구글 시트에 실시간 반영됩니다.</span>
-        <button type="button" onclick="closeModal('scheduleAssignmentModal')" class="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold shadow-xs transition-colors">닫기</button>
+        <button type="button" onclick="closeModal('scheduleAssignmentModal')" class="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold shadow-xs transition-colors shrink-0">닫기</button>
       </div>
     </div>
   </div>
@@ -905,7 +904,7 @@
           <i class="fa-solid fa-triangle-exclamation"></i>
           <span>신학기 시트 데이터 초기화</span>
         </h3>
-        <button type="button" onclick="closeModal('resetModal')" class="text-slate-400 hover:text-slate-600">
+        <button type="button" onclick="closeModal('resetModal')" class="text-slate-400 hover:text-slate-600" aria-label="닫기">
           <i class="fa-solid fa-xmark"></i>
         </button>
       </div>
@@ -932,7 +931,7 @@
           <i class="fa-solid fa-link-slash text-slate-600"></i>
           <span>스프레드시트 연동 해제</span>
         </h3>
-        <button type="button" onclick="closeModal('disconnectModal')" class="text-slate-400 hover:text-slate-600">
+        <button type="button" onclick="closeModal('disconnectModal')" class="text-slate-400 hover:text-slate-600" aria-label="닫기">
           <i class="fa-solid fa-xmark"></i>
         </button>
       </div>
@@ -955,7 +954,7 @@
           <i class="fa-solid fa-qrcode text-indigo-600"></i>
           <span>도서관 비치용 접속 QR코드</span>
         </h3>
-        <button type="button" onclick="closeModal('qrCodeModal')" class="text-slate-400 hover:text-slate-600">
+        <button type="button" onclick="closeModal('qrCodeModal')" class="text-slate-400 hover:text-slate-600" aria-label="닫기">
           <i class="fa-solid fa-xmark"></i>
         </button>
       </div>
@@ -984,7 +983,7 @@
           </span>
           <h3 class="font-bold text-base text-slate-900">꿈빛 (Ggumbit) 이용 가이드</h3>
         </div>
-        <button type="button" onclick="closeModal('manualModal')" class="text-slate-400 hover:text-slate-600 text-lg">
+        <button type="button" onclick="closeModal('manualModal')" class="text-slate-400 hover:text-slate-600 text-lg" aria-label="닫기">
           <i class="fa-solid fa-xmark"></i>
         </button>
       </div>
@@ -1033,7 +1032,7 @@
           </span>
           <h3 class="font-bold text-sm text-slate-900">아이폰 홈 화면에 추가하기</h3>
         </div>
-        <button type="button" onclick="closeModal('iosInstallGuideModal')" class="text-slate-400 hover:text-slate-600">
+        <button type="button" onclick="closeModal('iosInstallGuideModal')" class="text-slate-400 hover:text-slate-600" aria-label="닫기">
           <i class="fa-solid fa-xmark text-lg"></i>
         </button>
       </div>
@@ -1059,7 +1058,7 @@
 
   <!-- 인쇄 전용 영역 및 긴급 구인(SOS) 상단 플로팅 배너 -->
   <div id="printArea" class="hidden"></div>
-  <div id="sosFloatingBanner" class="fixed top-16 left-1/2 -translate-x-1/2 z-40 w-[94%] max-w-md pointer-events-none transition-all duration-300"></div>
+  <div id="sosFloatingBanner" class="fixed top-16 mt-1 left-1/2 -translate-x-1/2 z-40 w-[94%] max-w-md pointer-events-none transition-all duration-300"></div>
 
   <!-- 분리된 모듈 자바스크립트 순차 로드 (의존성 무결성 순서 준수) -->
   <script src="js/config-holidays.js"></script>
