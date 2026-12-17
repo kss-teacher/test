@@ -1,7 +1,10 @@
 // =============================================================
-// [봉사위원 뷰: 당일 현황, 출석체크, 월별 캘린더, 순번표, 내 정보, 웰컴 게이트]
-// 의존성: js/state-utils.js(escapeHtml, getKoreaTodayStr 등), js/sos-engine.js(선택)
+// [봉사위원 뷰 v2.0: 당일 현황, 출석체크(JSON 응답 검증·큐 보호), 월별 캘린더, 순번표, 내 정보, 웰컴 게이트]
+// 의존성: js/state-utils.js(escapeHtml, getKoreaTodayStr 등),
+//         js/api-gas.js(postGasJson, fetchGasData 등), js/sos-engine.js(선택)
 // =============================================================
+
+let isExportingMonthlySheet = false;
 
 // 인라인 JS 문자열(onclick/onchange 등) 내 따옴표·특수문자 안전 이스케이프 헬퍼
 function _escJsAttr(val) {
@@ -10,6 +13,46 @@ function _escJsAttr(val) {
     .replace(/'/g, "\\'")
     .replace(/\r?\n/g, ' ');
   return escapeHtml(jsEscaped);
+}
+
+// 슬롯 출석 조회 (교체 전 다른 근무자의 O 기록 상속 및 타 슬롯 fallback 충돌 방지)
+function _resolveSlotAttendance(slotKey, dateStr, timeNorm, workerName) {
+  if (typeof attendanceLog !== 'object' || attendanceLog === null) return null;
+  const slotAtt = attendanceLog[slotKey];
+  if (slotAtt && (!slotAtt.name || slotAtt.name === workerName)) {
+    return slotAtt;
+  }
+  const fallbackKey = (workerName && workerName !== '공석') ? `${dateStr}_${timeNorm}_${workerName}` : '';
+  if (!fallbackKey) return null;
+  const fbAtt = attendanceLog[fallbackKey];
+  if (fbAtt && (!fbAtt.slotKey || fbAtt.slotKey === slotKey) && (!fbAtt.name || fbAtt.name === workerName)) {
+    return fbAtt;
+  }
+  return null;
+}
+
+// 미확정 개인 대타 요청 상태 판별 (substitute가 이미 채워진 레코드 제외)
+function _isSubRequestOpenRec(rec) {
+  if (!rec || typeof rec !== 'object' || rec.status === 'SOS_OPEN') return false;
+  if (String(rec.substitute || '').trim()) return false;
+  if (typeof isOpenRequestRec === 'function') return isOpenRequestRec(rec);
+  return rec.status === 'REQUESTED';
+}
+
+// 영구 거부(재시도 불필요) 서버 응답 판별
+function _isPermanentVolunteerRejection(res) {
+  if (!res || res.ok || res.networkError) return false;
+  const code = res.data && res.data.code;
+  return code !== 'LOCK_BUSY';
+}
+
+// 출석 대기 큐 안전 파싱
+function _readPendingAttendanceMap() {
+  try {
+    const parsed = JSON.parse(safeStorage.getItem('lib_pending_attendance') || '{}');
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+  } catch (e) {}
+  return {};
 }
 
 // 1. 당일 현황 카드 렌더러 및 날짜 이동
@@ -84,14 +127,13 @@ function renderTodaySlots() {
       const origName = (rMatch ? (rMatch[`name${roleIdx}`] || (roleIdx === 1 ? rMatch.name1 : (roleIdx === 2 ? rMatch.name2 : ''))) : '') || '공석';
 
       const isSos = !!(rec && rec.status === 'SOS_OPEN');
-      const isReq = !!(rec && !isSos && (rec.status === 'REQUESTED' || (typeof isOpenRequestRec === 'function' && isOpenRequestRec(rec))));
+      const isReq = _isSubRequestOpenRec(rec);
       const isAcc = !!(rec && rec.status === 'ACCEPTED');
       const effName = isSos
         ? '공석'
         : (isAcc ? (rec.substitute || '공석') : (isReq ? (rec.requester || origName) : origName));
 
-      const fallbackKey = (effName && effName !== '공석') ? `${currentDateStr}_${sNorm}_${effName}` : '';
-      const attRec = attendanceLog[key] || (fallbackKey ? attendanceLog[fallbackKey] : null);
+      const attRec = _resolveSlotAttendance(key, currentDateStr, sNorm, effName);
       const isAtt = !!(attRec && attRec.status === 'O' && !isSos);
       const isEmpty = (!effName || effName === '공석');
       const isMy = !!(myName && !isEmpty && !isSos && (effName === myName || (isReq && rec.requester === myName)));
@@ -233,70 +275,9 @@ function renderTodaySlots() {
                           <select id="adminSwapSelect_${escapeHtml(w.key)}" class="w-full p-1.5 text-xs border border-slate-200 rounded-lg bg-white font-medium focus:ring-2 focus:ring-slate-900/20 focus:outline-none">
                             <option value="">-- 위원 교체 --</option>
                             <option value="공석">⬜ 공석 </option>
-                            ${membersData.map(m => `<option value="${escapeHtml(m.name)}" ${m.name === w.effName ? 'selected' : ''}>${escapeHtml(m.name)} (${escapeHtml(m.phone ? String(m.phone).slice(-4) : '****')})</option>`).join('')}
+                            ${(Array.isArray(membersData) ? membersData : []).map(m => `<option value="${escapeHtml(m.name)}" ${m.name === w.effName ? 'selected' : ''}>${escapeHtml(m.name)} (${escapeHtml(m.phone ? String(m.phone).slice(-4) : '****')})</option>`).join('')}
                           </select>
-                          <button type="button" onclick="applyAdminQuickSwap('${keyAttr}', '${origAttr}')" class="px-2.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold transition-all shrink-0">교체</button>
-                        </div>
-                        ${(w.isAcc || w.isReq || w.isSos) ? `
-                          <button type="button" onclick="resetAdminSwap('${keyAttr}')" class="px-2 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-lg text-[11px] font-bold transition-colors shrink-0">✕ 원복</button>
-                        ` : ''}
-                      </div>
-                    ` : `
-                      <div class="pt-1 flex items-center justify-end space-x-2">
-                        ${w.isSos ? '' : (w.isReq ? `
-                          ${(myName && myName === (w.rec && w.rec.requester)) ? `
-                            <button type="button" onclick="cancelSubstituteRequest('${keyAttr}')" class="px-3 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-xl text-xs font-bold transition-colors">
-                              ✕ 대타 요청 취소
-                            </button>
-                          ` : `
-                            <button type="button" onclick="openSubAcceptModal('${keyAttr}', '${origAttr}')" class="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-xs transition-all flex items-center space-x-1 animate-bounce">
-                              <i class="fa-solid fa-hand-holding-heart text-[11px]"></i>
-                              <span>✋ 내가 대타 서기</span>
-                            </button>
-                          `}
-                        ` : `
-                          ${(myName && !w.isEmpty && w.effName === myName) ? `
-                            <button type="button" onclick="openSubReqModal('${keyAttr}', '${origAttr}')" class="px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-xl text-xs font-bold transition-colors flex items-center space-x-1">
-                              <i class="fa-solid fa-bullhorn text-[11px]"></i>
-                              <span>🚨 대타 요청</span>
-                            </button>
-                          ` : ''}
-                        `)}
-                      </div>
-                    `}
-                  </div>
-                `;
-              }).join('')}
-            </div>
-          `}
-        </div>
-      </div>
-    `;
-  });
-
-  container.innerHTML = cardsHtml;
-}
-
-function changeCurrentDate(offset) {
-  const cur = parseDate(currentDateStr || getKoreaTodayStr());
-  cur.setDate(cur.getDate() + offset);
-  currentDateStr = formatDate(cur);
-  renderTodaySlots();
-}
-
-function onDateInputChange(val) {
-  if (val) {
-    currentDateStr = val;
-    renderTodaySlots();
-  }
-}
-
-function setTodayDate() {
-  currentDateStr = getKoreaTodayStr();
-  renderTodaySlots();
-}
-
-// 2. 출석체크 토글 및 보호 저장
+// 2. 출석체크 토글 및 보호 저장 (v2.0: no-cors 제거, JSON 응답 검증, ts/isAdmin 큐 보호)
 function toggleAttendanceCheck(slotKey, workerName) {
   if (!workerName || workerName === '공석') {
     showToast('⚠️ 공석 슬롯은 출석 체크할 수 없습니다.');
@@ -325,8 +306,9 @@ function toggleAttendanceCheck(slotKey, workerName) {
   const fallbackKey = `${datePart}_${timePart}_${workerName}`;
 
   const myName = safeStorage.getItem('lib_my_name') || myVolunteerName || '';
+  const wasAdmin = !!(typeof isAdminLoggedIn !== 'undefined' && isAdminLoggedIn);
 
-  if (!isAdminLoggedIn) {
+  if (!wasAdmin) {
     if (datePart !== todayKst) {
       showToast(`⛔ 출석 확인 불가: 당일(${todayKst}) 일정에만 출석을 확인할 수 있습니다.`);
       renderTodaySlots();
@@ -343,15 +325,21 @@ function toggleAttendanceCheck(slotKey, workerName) {
     }
   }
 
-  const prevRec = attendanceLog[slotKey] || attendanceLog[fallbackKey];
+  const prevSlotAtt = attendanceLog[slotKey] ? Object.assign({}, attendanceLog[slotKey]) : null;
+  const prevFbAtt = attendanceLog[fallbackKey] ? Object.assign({}, attendanceLog[fallbackKey]) : null;
+  const canTouchFb = !!(workerName && workerName !== '공석' && (!prevFbAtt || !prevFbAtt.slotKey || prevFbAtt.slotKey === slotKey));
+  const prevRec = _resolveSlotAttendance(slotKey, datePart, timePart, workerName);
   const isCurrentlyAtt = !!(prevRec && prevRec.status === 'O');
-  if (!isAdminLoggedIn && isCurrentlyAtt) {
+
+  if (!wasAdmin && isCurrentlyAtt) {
     showToast('⛔ 이미 출석 완료(O)된 기록입니다. 취소는 관리자에게 문의해 주세요.');
     renderTodaySlots();
     return;
   }
 
   const newStatus = isCurrentlyAtt ? 'X' : 'O';
+  const nowTs = Date.now();
+  const reqGasUrl = String(typeof gasApiUrl !== 'undefined' ? gasApiUrl : '').trim();
 
   const recordObj = {
     slotKey: slotKey,
@@ -359,45 +347,115 @@ function toggleAttendanceCheck(slotKey, workerName) {
     time: timePart,
     roleIdx: rolePart,
     name: workerName,
-    status: newStatus
+    status: newStatus,
+    isAdmin: wasAdmin,
+    ts: nowTs,
+    updatedAtMs: nowTs,
+    retryCount: 0,
+    lastRetryAt: nowTs
   };
 
   attendanceLog[slotKey] = recordObj;
-  if (workerName && workerName !== '공석') {
+  if (canTouchFb) {
     attendanceLog[fallbackKey] = recordObj;
   }
   safeStorage.setItem('lib_cache_attendance', JSON.stringify(attendanceLog));
 
-  try {
-    const pendingMap = JSON.parse(safeStorage.getItem('lib_pending_attendance') || '{}');
-    if (newStatus === 'O') pendingMap[slotKey] = recordObj;
-    else delete pendingMap[slotKey];
-    safeStorage.setItem('lib_pending_attendance', JSON.stringify(pendingMap));
-  } catch (e) {}
+  // 시트 미연동 로컬 모드: 즉시 반영
+  if (!reqGasUrl) {
+    renderTodaySlots();
+    showToast((newStatus === 'O')
+      ? `🟢 [${workerName}] 위원님 출석이 확인되었습니다.`
+      : `⚪ [${workerName}] 위원님 출석이 취소되었습니다.`);
+    return;
+  }
+
+  // 대기 큐 저장: 출석 'O'와 관리자 취소 'X' 모두 ts·isAdmin 포함 기록 (오프라인 유실 방지)
+  const pendingMap = _readPendingAttendanceMap();
+  pendingMap[slotKey] = recordObj;
+  safeStorage.setItem('lib_pending_attendance', JSON.stringify(pendingMap));
 
   renderTodaySlots();
 
-  const toastMsg = (newStatus === 'O') ? `🟢 [${workerName}] 위원님 출석이 확인되었습니다.` : `⚪ [${workerName}] 위원님 출석이 취소되었습니다.`;
-  showToast(toastMsg);
-
-  if (gasApiUrl) {
-    fetch(gasApiUrl, {
-      method: 'POST',
-      mode: 'no-cors',
-      keepalive: true,
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({
-        action: 'saveAttendanceCheck',
-        slotKey: slotKey,
-        date: datePart,
-        time: timePart,
-        roleIdx: rolePart,
-        name: workerName,
-        status: newStatus,
-        isAdmin: isAdminLoggedIn
-      })
-    }).catch(() => {});
+  if (typeof postGasJson !== 'function') {
+    showToast('⚠️ 동기화 모듈이 준비되지 않아 기기에 임시 저장되었습니다.');
+    return;
   }
+
+  postGasJson(
+    {
+      action: 'saveAttendanceCheck',
+      slotKey: slotKey,
+      date: datePart,
+      time: timePart,
+      roleIdx: rolePart,
+      name: workerName,
+      status: newStatus,
+      _internalRetry: true
+    },
+    {
+      url: reqGasUrl,
+      includeAuth: true,
+      keepalive: true,
+      skipAuthExpiredHandler: !wasAdmin
+    }
+  ).then(res => {
+    // 학교 전환·연동 해제 시 이전 시트 지연 응답 폐기
+    if (String(typeof gasApiUrl !== 'undefined' ? gasApiUrl : '').trim() !== reqGasUrl) return;
+
+    const latestPending = _readPendingAttendanceMap();
+    const isLatestPending = !!(latestPending[slotKey] && Number(latestPending[slotKey].ts || 0) === nowTs);
+
+    if (res && res.ok) {
+      const serverUpdatedAtMs = Number((res.data && res.data.updatedAtMs) || nowTs);
+      if (attendanceLog[slotKey] && Number(attendanceLog[slotKey].ts || 0) === nowTs) {
+        const confirmedRec = Object.assign({}, recordObj, { updatedAtMs: serverUpdatedAtMs });
+        attendanceLog[slotKey] = confirmedRec;
+        if (canTouchFb && attendanceLog[fallbackKey] && Number(attendanceLog[fallbackKey].ts || 0) === nowTs) {
+          attendanceLog[fallbackKey] = confirmedRec;
+        }
+        safeStorage.setItem('lib_cache_attendance', JSON.stringify(attendanceLog));
+      }
+      if (isLatestPending) {
+        delete latestPending[slotKey];
+        safeStorage.setItem('lib_pending_attendance', JSON.stringify(latestPending));
+      }
+      showToast((newStatus === 'O')
+        ? `🟢 [${workerName}] 위원님 출석이 확인되었습니다.`
+        : `⚪ [${workerName}] 위원님 출석이 취소되었습니다.`);
+      return;
+    }
+
+    // 영구 거부(날짜 제한, 권한 없음, 충돌, 공석 등) 시 무한 재전송 방지 및 로컬 롤백
+    if (_isPermanentVolunteerRejection(res)) {
+      if (isLatestPending) {
+        delete latestPending[slotKey];
+        safeStorage.setItem('lib_pending_attendance', JSON.stringify(latestPending));
+      }
+      if (attendanceLog[slotKey] && Number(attendanceLog[slotKey].ts || 0) === nowTs) {
+        if (prevSlotAtt) attendanceLog[slotKey] = prevSlotAtt;
+        else delete attendanceLog[slotKey];
+        if (canTouchFb) {
+          if (prevFbAtt) attendanceLog[fallbackKey] = prevFbAtt;
+          else delete attendanceLog[fallbackKey];
+        }
+        safeStorage.setItem('lib_cache_attendance', JSON.stringify(attendanceLog));
+        renderTodaySlots();
+      }
+      const errCode = res && res.data && res.data.code;
+      if (errCode !== 'AUTH_REQUIRED' || !wasAdmin) {
+        showToast(`⚠️ ${(res && res.data && res.data.message) || '출석 처리에 실패했습니다.'}`);
+      }
+      if (typeof fetchGasData === 'function') fetchGasData(true);
+      return;
+    }
+
+    // 네트워크 오류 또는 LOCK_BUSY: 대기 큐 유지 (다음 폴링에서 자동 재시도)
+    const retryCode = res && res.data && res.data.code;
+    showToast(retryCode === 'LOCK_BUSY'
+      ? '⚠️ 요청이 몰려 잠시 후 자동으로 출석이 반영됩니다.'
+      : '⚠️ 통신 오류로 기기에 임시 저장되었습니다. 네트워크 복구 후 자동 반영됩니다.');
+  });
 }
 
 // 3. 월별 캘린더 렌더러 및 시트 배정표 생성
@@ -459,7 +517,7 @@ function renderCalendar() {
           const rec = safeOverrides[k];
           const orig = rMatch ? (rMatch[`name${r}`] || (r === 1 ? rMatch.name1 : (r === 2 ? rMatch.name2 : ''))) : '';
           const isSos = !!(rec && rec.status === 'SOS_OPEN');
-          const isReq = !!(rec && !isSos && (rec.status === 'REQUESTED' || (typeof isOpenRequestRec === 'function' && isOpenRequestRec(rec))));
+          const isReq = _isSubRequestOpenRec(rec);
           const isAcc = !!(rec && rec.status === 'ACCEPTED');
 
           if (isSos) {
@@ -544,8 +602,14 @@ function exportCurrentCalendarToGoogleSheet() {
     return;
   }
 
-  if (!gasApiUrl) {
+  const reqGasUrl = String(typeof gasApiUrl !== 'undefined' ? gasApiUrl : '').trim();
+  if (!reqGasUrl) {
     showToast('먼저 [도서관 설정]에서 구글 시트를 연동해 주세요.');
+    return;
+  }
+  if (isExportingMonthlySheet) return;
+  if (typeof postGasJson !== 'function') {
+    showToast('⚠️ 동기화 모듈이 준비되지 않았습니다. 페이지를 새로고침해 주세요.');
     return;
   }
 
@@ -584,7 +648,7 @@ function exportCurrentCalendarToGoogleSheet() {
           const rec = safeOverrides[k];
           const orig = rMatch ? (rMatch[`name${r}`] || (r === 1 ? rMatch.name1 : (r === 2 ? rMatch.name2 : ''))) : '';
           const isSos = !!(rec && rec.status === 'SOS_OPEN');
-          const isReq = !!(rec && !isSos && (rec.status === 'REQUESTED' || (typeof isOpenRequestRec === 'function' && isOpenRequestRec(rec))));
+          const isReq = _isSubRequestOpenRec(rec);
           const isAcc = !!(rec && rec.status === 'ACCEPTED');
           const eff = isSos ? '공석' : (isAcc ? (rec.substitute || '공석') : (isReq ? (rec.requester || orig || '공석') : (orig || '공석')));
           workerNames.push(eff || '공석');
@@ -632,7 +696,7 @@ function exportCurrentCalendarToGoogleSheet() {
           const rec = safeOverrides[k];
           const orig = rMatch ? (rMatch[`name${r}`] || (r === 1 ? rMatch.name1 : (r === 2 ? rMatch.name2 : ''))) : '';
           const isSos = !!(rec && rec.status === 'SOS_OPEN');
-          const isReq = !!(rec && !isSos && (rec.status === 'REQUESTED' || (typeof isOpenRequestRec === 'function' && isOpenRequestRec(rec))));
+          const isReq = _isSubRequestOpenRec(rec);
           const isAcc = !!(rec && rec.status === 'ACCEPTED');
 
           if (isSos) {
@@ -660,24 +724,36 @@ function exportCurrentCalendarToGoogleSheet() {
     }
   }
 
-  showToast(`⏳ 구글 시트에 [${calendarYear}-${String(calendarMonth).padStart(2, '0')}] 배정표 및 달력 탭 생성 요청 중...`);
+  const expBtn = document.getElementById('exportCalendarToGasBtn');
+  isExportingMonthlySheet = true;
+  if (expBtn) expBtn.disabled = true;
+  showToast(`⏳ 구글 시트에 [${calendarYear}-${String(calendarMonth).padStart(2, '0')}] 배정표 및 달력 탭을 생성 중입니다...`);
 
-  fetch(gasApiUrl, {
-    method: 'POST',
-    mode: 'no-cors',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify({
+  // 관리자 전용 액션(createMonthlySheet): adminToken 자동 첨부 및 실제 JSON 응답 검증
+  postGasJson(
+    {
       action: 'createMonthlySheet',
       year: calendarYear,
       month: calendarMonth,
       slotCapacity: cap,
       scheduleRows: scheduleRows,
       gridRows: gridRows
-    })
-  }).then(() => {
-    showToast(`🎉 구글 시트에 [${calendarYear}-${String(calendarMonth).padStart(2, '0')} 봉사배정표] 및 달력 탭이 생성되었습니다!`);
-  }).catch(() => {
-    showToast('배정표 생성 통신 완료');
+    },
+    { url: reqGasUrl, includeAuth: true }
+  ).then(res => {
+    if (String(typeof gasApiUrl !== 'undefined' ? gasApiUrl : '').trim() !== reqGasUrl) return;
+
+    if (res && res.ok) {
+      showToast(`🎉 구글 시트에 [${calendarYear}-${String(calendarMonth).padStart(2, '0')} 봉사배정표] 및 달력 탭이 생성되었습니다!`);
+      return;
+    }
+
+    const errCode = res && res.data && res.data.code;
+    if (errCode === 'AUTH_REQUIRED') return;
+    showToast(`⚠️ 배정표 탭 생성 실패: ${(res && res.data && res.data.message) || '네트워크 상태를 확인해 주세요.'}`);
+  }).finally(() => {
+    isExportingMonthlySheet = false;
+    if (expBtn) expBtn.disabled = false;
   });
 }
 
@@ -732,7 +808,7 @@ function renderRosterTable() {
 
   const filtered = rosters.filter(r => {
     if (!r) return false;
-    if (rosterFilterWeek > 0 && r.week !== rosterFilterWeek) return false;
+    if (rosterFilterWeek > 0 && Number(r.week) !== rosterFilterWeek) return false;
     if (query) {
       let namesStr = '';
       for (let i = 1; i <= cap; i++) {
@@ -847,6 +923,7 @@ function resetGateUser() {
   safeStorage.removeItem('lib_my_phone_last4');
   myVolunteerName = '';
   updateUserBadgeUI();
+  if (typeof renderAllViews === 'function') renderAllViews();
   initGateModal();
   openModal('coverModal');
 }
