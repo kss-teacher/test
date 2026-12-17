@@ -158,9 +158,15 @@ function renderTodaySlots() {
                       <i class="fa-solid fa-circle-check text-emerald-200 text-xs"></i>
                       <span>출석완료 (O)</span>
                     </button>`;
+                } else if (!isTodayKst) {
+                  attendanceHtml = `
+                    <button type="button" disabled title="당일(${escapeHtml(todayKst)})에만 출석 체크가 가능합니다." class="px-3 py-1.5 rounded-xl font-bold text-xs flex items-center space-x-1.5 shrink-0 bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed opacity-75">
+                      <i class="fa-solid fa-circle text-slate-300 text-xs"></i>
+                      <span>미출석 (X)</span>
+                    </button>`;
                 } else {
                   attendanceHtml = `
-                    <button type="button" onclick="toggleAttendanceCheck('${keyAttr}', '${effAttr}')" class="px-3 py-1.5 rounded-xl font-bold text-xs transition-all flex items-center space-x-1.5 shrink-0 ${isTodayKst ? 'bg-slate-100 hover:bg-amber-50 hover:border-amber-300 text-slate-700 border border-slate-200' : 'bg-slate-100 text-slate-400 border border-slate-200'}">
+                    <button type="button" onclick="toggleAttendanceCheck('${keyAttr}', '${effAttr}')" class="px-3 py-1.5 rounded-xl font-bold text-xs transition-all flex items-center space-x-1.5 shrink-0 bg-slate-100 hover:bg-amber-50 hover:border-amber-300 text-slate-700 border border-slate-200">
                       <i class="fa-solid fa-circle text-slate-400 text-xs"></i>
                       <span>미출석 (X)</span>
                     </button>`;
@@ -297,9 +303,35 @@ function toggleAttendanceCheck(slotKey, workerName) {
     return;
   }
 
+  const parts = String(slotKey || '').split('_');
+  if (!slotKey || !/^\d{4}-\d{2}-\d{2}$/.test(parts[0] || '')) {
+    showToast('⚠️ 올바르지 않은 봉사 슬롯 정보입니다.');
+    return;
+  }
+
+  const safeOverrides = (typeof getMergedOverrides === 'function')
+    ? getMergedOverrides(false)
+    : ((typeof overrideLog === 'object' && overrideLog) ? overrideLog : {});
+  if (safeOverrides[slotKey] && safeOverrides[slotKey].status === 'SOS_OPEN') {
+    showToast('⚠️ 긴급 구인 중인 공석 슬롯은 출석 체크할 수 없습니다.');
+    renderTodaySlots();
+    return;
+  }
+
+  const todayKst = getKoreaTodayStr();
+  const datePart = parts[0];
+  const timePart = parts[1] || '';
+  const rolePart = parts[2] || '1';
+  const fallbackKey = `${datePart}_${timePart}_${workerName}`;
+
   const myName = safeStorage.getItem('lib_my_name') || myVolunteerName || '';
 
   if (!isAdminLoggedIn) {
+    if (datePart !== todayKst) {
+      showToast(`⛔ 출석 확인 불가: 당일(${todayKst}) 일정에만 출석을 확인할 수 있습니다.`);
+      renderTodaySlots();
+      return;
+    }
     if (!myName) {
       showToast('⚠️ 먼저 본인 확인(성함 등록)을 진행해 주세요.');
       openModal('coverModal');
@@ -311,14 +343,14 @@ function toggleAttendanceCheck(slotKey, workerName) {
     }
   }
 
-  const parts = String(slotKey).split('_');
-  const datePart = parts[0] || currentDateStr || getKoreaTodayStr();
-  const timePart = parts[1] || '';
-  const rolePart = parts[2] || '1';
-  const fallbackKey = `${datePart}_${timePart}_${workerName}`;
-
   const prevRec = attendanceLog[slotKey] || attendanceLog[fallbackKey];
   const isCurrentlyAtt = !!(prevRec && prevRec.status === 'O');
+  if (!isAdminLoggedIn && isCurrentlyAtt) {
+    showToast('⛔ 이미 출석 완료(O)된 기록입니다. 취소는 관리자에게 문의해 주세요.');
+    renderTodaySlots();
+    return;
+  }
+
   const newStatus = isCurrentlyAtt ? 'X' : 'O';
 
   const recordObj = {
