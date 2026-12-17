@@ -1,5 +1,6 @@
 // =============================================================
 // [긴급 구인(SOS), 대타 요청/수락, 보호 큐 및 Fetch 인터셉터 엔진]
+// 의존성: js/state-utils.js(escapeHtml 등), js/api-gas.js(fetchGasData)
 // =============================================================
 
 let isSosApplying = false;
@@ -10,7 +11,7 @@ window._latestServerOverrides = window._latestServerOverrides || null;
 
 // 1. 공통 헬퍼 및 로컬 보호 큐 유틸리티
 const checkIsAdmin = () => typeof isAdminLoggedIn !== 'undefined' && !!isAdminLoggedIn;
-const escapeHtml = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+// escapeHtml()은 js/state-utils.js 전역 헬퍼를 공통 사용 (중복 선언 제거)
 const getSafeItem = k => { try { return (typeof safeStorage !== 'undefined' && safeStorage ? safeStorage.getItem(k) : localStorage.getItem(k)) || ''; } catch (e) { return ''; } };
 const setSafeItem = (k, v) => { try { (typeof safeStorage !== 'undefined' && safeStorage ? safeStorage : localStorage).setItem(k, v); } catch (e) {} };
 const getCurrentVolunteerName = () => String(getSafeItem('lib_my_name') || (typeof myVolunteerName !== 'undefined' ? myVolunteerName : '') || '').trim();
@@ -215,7 +216,7 @@ async function sendSosSignalToSheet(slotKey, payloadObj, showConfirmToast = fals
     const data = await res.json();
     if (data && data.status === 'success') {
       if (showConfirmToast) showToast(payloadObj.action === 'requestSOS' ? '✅ 구글 시트에 긴급 구인이 등록되었습니다.' : '✅ 구글 시트에 취소가 반영되었습니다.');
-      if (typeof fetchGasData === 'function') fetchGasData();
+      if (typeof fetchGasData === 'function') fetchGasData(true);
       return true;
     }
     if (data && data.message && String(data.message).indexOf('Unknown POST action') !== -1) {
@@ -225,7 +226,7 @@ async function sendSosSignalToSheet(slotKey, payloadObj, showConfirmToast = fals
       const d2 = await (await fetch(gasApiUrl, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(fb) })).json();
       if (d2 && d2.status === 'success') {
         if (showConfirmToast) showToast(payloadObj.action === 'requestSOS' ? '✅ 구글 시트에 긴급 구인이 등록되었습니다.' : '✅ 구글 시트에 취소가 반영되었습니다.');
-        if (typeof fetchGasData === 'function') fetchGasData();
+        if (typeof fetchGasData === 'function') fetchGasData(true);
         return true;
       }
     } else if (data && data.message) showToast('⚠️ 시트 응답: ' + data.message);
@@ -378,7 +379,7 @@ async function applySlotSOS(slotKey) {
     const isPersonal = !!(initCur && isOpenRequestRec(initCur) && String(initCur.status || '').trim().toUpperCase() !== 'SOS_OPEN');
 
     if (isPersonal) {
-      if (typeof fetchGasData === 'function') await fetchGasData();
+      if (typeof fetchGasData === 'function') await fetchGasData(true);
       const latest = getMergedOverrides(false)[slotKey];
       if (!latest || !isOpenRequestRec(latest)) { showToast('마감되었습니다. 지원 감사합니다.'); renderSosFloatingBanner(); refreshAllVolunteerViews(); return; }
       if (String(latest.requester || '').trim() === myName) { showToast('⚠️ 본인의 대타 요청에는 지원할 수 없습니다.'); renderSosFloatingBanner(); return; }
@@ -396,14 +397,14 @@ async function applySlotSOS(slotKey) {
         persistOverrideCache(getMergedOverrides(false));
         renderSosFloatingBanner();
         refreshAllVolunteerViews();
-        if (typeof fetchGasData === 'function') fetchGasData();
+        if (typeof fetchGasData === 'function') fetchGasData(true);
       } else showToast((dSub && dSub.message) || '마감되었습니다. 지원 감사합니다.');
       return;
     }
 
     let data = await (await fetch(gasApiUrl, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'applySOS', slotKey, applicantName: myName, _internalRetry: true }) })).json();
     if (data && data.message && String(data.message).indexOf('Unknown POST action') !== -1) {
-      if (typeof fetchGasData === 'function') await fetchGasData();
+      if (typeof fetchGasData === 'function') await fetchGasData(true);
       const cur = (typeof overrideLog === 'object' && overrideLog) ? overrideLog[slotKey] : null;
       if (cur && cur.status === 'SOS_OPEN') {
         const d2 = await (await fetch(gasApiUrl, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'setOverride', slotKey, data: { status: 'ACCEPTED', requester: cur.requester || '공석', substitute: myName, reason: '긴급 구인 지원' }, _internalRetry: true }) })).json();
@@ -431,9 +432,9 @@ async function applySlotSOS(slotKey) {
     persistOverrideCache(getMergedOverrides(false));
     renderSosFloatingBanner();
     refreshAllVolunteerViews();
-    if (typeof fetchGasData === 'function') fetchGasData();
+    if (typeof fetchGasData === 'function') fetchGasData(true);
   } catch (e) {
-    if (typeof fetchGasData === 'function') await fetchGasData();
+    if (typeof fetchGasData === 'function') await fetchGasData(true);
     const merged = getMergedOverrides(true);
     const latest = merged[slotKey];
     if (latest && latest.status === 'ACCEPTED' && latest.substitute === myName) showToast('지원 감사합니다. 일정표를 확인해주세요.');
@@ -447,7 +448,7 @@ async function applySlotSOS(slotKey) {
   }
 }
 
-// 5. 개인 대타 요청/수락 및 관리자 직권 교체·공석 전환
+// 5. 개인 대타 요청/수락 및 관리자 직권 교체·공석 전환·원복
 function openSubReqModal(slotKey, origName) {
   subReqTargetKey = slotKey;
   subReqTargetOrig = origName;
@@ -556,10 +557,84 @@ function confirmSubstituteAccept() {
   }
 }
 
+// 근무자 교체/공석 전환/원복 시 이전 출석(O) 기록 초기화 및 서버 동기화
+function resetAttendanceForSlot(slotKey, prevWorkerName) {
+  if (!slotKey || typeof attendanceLog !== 'object' || attendanceLog === null) return;
+  const parts = String(slotKey).split('_');
+  const datePart = parts[0] || '';
+  const timePart = parts[1] || '';
+  const rolePart = parts[2] || '1';
+
+  const prevSlotAtt = attendanceLog[slotKey];
+  const targetName = (prevSlotAtt && prevSlotAtt.name) || prevWorkerName || '';
+  const fbKey = (datePart && timePart && targetName && targetName !== '공석')
+    ? `${datePart}_${timePart}_${targetName}`
+    : '';
+  const prevFbAtt = fbKey ? attendanceLog[fbKey] : null;
+  const fbMatchesSlot = !!(prevFbAtt && (!prevFbAtt.slotKey || prevFbAtt.slotKey === slotKey));
+
+  let hadPending = false;
+  try {
+    const pendingMap = JSON.parse(getSafeItem('lib_pending_attendance') || '{}') || {};
+    if (pendingMap[slotKey]) {
+      hadPending = true;
+      delete pendingMap[slotKey];
+      setSafeItem('lib_pending_attendance', JSON.stringify(pendingMap));
+    }
+  } catch (e) {}
+
+  const wasCheckedIn = !!((prevSlotAtt && prevSlotAtt.status === 'O') || (fbMatchesSlot && prevFbAtt.status === 'O') || hadPending);
+  if (!prevSlotAtt && !fbMatchesSlot && !wasCheckedIn) return;
+
+  if (prevSlotAtt || wasCheckedIn) {
+    attendanceLog[slotKey] = {
+      slotKey: slotKey,
+      date: datePart,
+      time: timePart,
+      roleIdx: rolePart,
+      name: targetName || '공석',
+      status: 'X'
+    };
+  }
+  if (fbMatchesSlot) {
+    attendanceLog[fbKey] = Object.assign({}, prevFbAtt, { status: 'X' });
+  }
+  setSafeItem('lib_cache_attendance', JSON.stringify(attendanceLog));
+
+  if (wasCheckedIn && typeof gasApiUrl !== 'undefined' && gasApiUrl) {
+    fetch(gasApiUrl, {
+      method: 'POST',
+      mode: 'no-cors',
+      keepalive: true,
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'saveAttendanceCheck',
+        slotKey: slotKey,
+        date: datePart,
+        time: timePart,
+        roleIdx: rolePart,
+        name: targetName || '공석',
+        status: 'X',
+        isAdmin: true,
+        _internalRetry: true
+      })
+    }).catch(() => {});
+  }
+}
+
 function makeSlotVacant(slotKey, origWorker) {
   if (!checkIsAdmin() || !slotKey) return;
-  const req = (typeof overrideLog === 'object' && overrideLog && overrideLog[slotKey] && overrideLog[slotKey].requester) || origWorker || '';
+  const existingRec = (typeof overrideLog === 'object' && overrideLog) ? overrideLog[slotKey] : null;
+  const prevEffName = (existingRec && existingRec.status === 'ACCEPTED' && existingRec.substitute)
+    ? existingRec.substitute
+    : ((existingRec && existingRec.requester) || origWorker || '');
+  const req = (existingRec && existingRec.requester) || origWorker || '';
   const rec = { status: 'ACCEPTED', requester: req, substitute: '공석', reason: '관리자 공석 처리' };
+
+  if (prevEffName !== '공석' || (typeof attendanceLog === 'object' && attendanceLog && attendanceLog[slotKey] && attendanceLog[slotKey].status === 'O')) {
+    resetAttendanceForSlot(slotKey, prevEffName);
+  }
+
   setLocalRec(slotKey, rec);
   window._knownSubstitutes[slotKey] = '공석';
   const pending = getPendingOverrides();
@@ -571,7 +646,7 @@ function makeSlotVacant(slotKey, origWorker) {
   showToast('⬜ 해당 자리가 공석으로 변경되었습니다.');
   if (typeof gasApiUrl !== 'undefined' && gasApiUrl) {
     fetch(gasApiUrl, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'setOverride', slotKey, data: rec, _internalRetry: true }) })
-      .then(() => { if (typeof fetchGasData === 'function') fetchGasData(); }).catch(() => {});
+      .then(() => { if (typeof fetchGasData === 'function') fetchGasData(true); }).catch(() => {});
   }
 }
 
@@ -582,6 +657,15 @@ function applyAdminQuickSwap(slotKey, origName) {
     return;
   }
   const newWorker = selectEl.value;
+  const existingRec = (typeof overrideLog === 'object' && overrideLog) ? overrideLog[slotKey] : null;
+  const prevEffName = (existingRec && existingRec.status === 'ACCEPTED' && existingRec.substitute)
+    ? existingRec.substitute
+    : ((existingRec && existingRec.requester) || origName || '');
+
+  if (prevEffName !== newWorker || (typeof attendanceLog === 'object' && attendanceLog && attendanceLog[slotKey] && attendanceLog[slotKey].status === 'O' && attendanceLog[slotKey].name !== newWorker)) {
+    resetAttendanceForSlot(slotKey, prevEffName);
+  }
+
   overrideLog[slotKey] = {
     status: 'ACCEPTED',
     requester: origName,
@@ -608,6 +692,22 @@ function applyAdminQuickSwap(slotKey, origName) {
 }
 
 function resetAdminSwap(slotKey) {
+  const existingRec = (typeof getMergedOverrides === 'function' ? getMergedOverrides(false)[slotKey] : null)
+    || ((typeof overrideLog === 'object' && overrideLog) ? overrideLog[slotKey] : null);
+  if (existingRec) {
+    const origName = existingRec.requester || '';
+    const prevEffName = (existingRec.status === 'ACCEPTED' && existingRec.substitute)
+      ? existingRec.substitute
+      : origName;
+    const attRec = (typeof attendanceLog === 'object' && attendanceLog) ? attendanceLog[slotKey] : null;
+    const attName = (attRec && attRec.status === 'O') ? (attRec.name || '') : '';
+    const workerChanged = (existingRec.status === 'ACCEPTED' && prevEffName !== origName);
+    const attMismatch = !!(attName && origName && attName !== origName);
+    if (workerChanged || attMismatch) {
+      resetAttendanceForSlot(slotKey, attName || prevEffName);
+    }
+  }
+
   delete overrideLog[slotKey];
   safeStorage.setItem('lib_cache_overrides', JSON.stringify(overrideLog));
   refreshAllVolunteerViews();
@@ -627,17 +727,17 @@ function resetAdminSwap(slotKey) {
   }
 }
 
-// 6. 백그라운드 동기화 가드 및 주기적 폴링
-window.addEventListener('DOMContentLoaded', bootSosSyncGuard);
-setTimeout(bootSosSyncGuard, 150);
-window.addEventListener('pageshow', bootSosSyncGuard);
+// 6. 백그라운드 동기화 가드 및 주기적 폴링 (초기 부팅은 js/app.js의 loadStoredCache() 직후 호출)
+window.addEventListener('pageshow', (e) => {
+  if (e && e.persisted) bootSosSyncGuard();
+});
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) {
     bootSosSyncGuard();
-    if (typeof gasApiUrl !== 'undefined' && gasApiUrl && !isSosApplying && typeof fetchGasData === 'function') fetchGasData();
+    if (typeof gasApiUrl !== 'undefined' && gasApiUrl && !isSosApplying && typeof fetchGasData === 'function') fetchGasData(true);
   }
 });
 setInterval(() => {
-  if (typeof gasApiUrl !== 'undefined' && gasApiUrl && !document.hidden && !isSosApplying && typeof fetchGasData === 'function') fetchGasData();
+  if (typeof gasApiUrl !== 'undefined' && gasApiUrl && !document.hidden && !isSosApplying && typeof fetchGasData === 'function') fetchGasData(true);
   renderSosFloatingBanner();
 }, 20000);
