@@ -60,7 +60,7 @@
           <i class="fa-regular fa-circle-question text-base"></i>
           <span class="hidden sm:inline">설명서</span>
         </button>
-        <!-- js/views-volunteer.js의 updateUserBadgeUI()와 동일한 hidden sm:flex 정합성 유지 -->
+        <!-- js/views-roster-profile.js의 updateUserBadgeUI()와 동일한 hidden sm:flex 정합성 유지 -->
         <div id="currentUserBadge" class="hidden sm:flex items-center space-x-1 text-xs px-2.5 py-1.5 bg-amber-50 border border-amber-200 text-amber-900 rounded-xl font-bold cursor-pointer max-w-[92px] sm:max-w-[140px] lg:max-w-[200px] min-w-0 shrink-0" onclick="openModal('coverModal')" title="본인 확인 및 사용자 전환">
           <i class="fa-solid fa-user-check text-amber-600 shrink-0"></i>
           <span id="currentUserNameText" class="truncate">본인인증</span>
@@ -171,7 +171,7 @@
       <div class="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 shadow-xs flex flex-wrap items-center justify-between gap-3">
         <div class="flex flex-wrap items-center gap-2">
           <span class="text-xs font-bold text-slate-700 shrink-0">주차 필터:</span>
-          <!-- js/views-volunteer.js의 renderRosterWeekFilterButtons()가 운영 주기(1주/2주/1달)에 맞춰 동적 렌더링 -->
+          <!-- js/views-roster-profile.js의 renderRosterWeekFilterButtons()가 운영 주기(1주/2주/1달)에 맞춰 동적 렌더링 -->
           <div id="rosterWeekFilterGroup" class="flex flex-wrap gap-1"></div>
         </div>
 
@@ -1068,7 +1068,10 @@
   <script src="js/excel-io.js"></script>
   <script src="js/share-print.js"></script>
   <script src="js/sos-engine.js"></script>
-  <script src="js/views-volunteer.js"></script>
+  <script src="js/views-today.js"></script>
+  <script src="js/views-attendance.js"></script>
+  <script src="js/views-calendar.js"></script>
+  <script src="js/views-roster-profile.js"></script>
   <script src="js/views-admin.js"></script>
   <script src="js/app.js"></script>
 </body>
