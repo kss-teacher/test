@@ -18,13 +18,32 @@ function isStandaloneApp() {
   return (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || (window.navigator.standalone === true);
 }
 
+// Apps Script 웹 앱 URL 유효성 검증 (공백·비정상 프로토콜·도메인 위장 차단)
+function isValidGasUrl(url) {
+  const trimmed = String(url || '').trim();
+  if (!trimmed || !/^https:\/\/script\.google\.com\//i.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' && parsed.hostname === 'script.google.com';
+  } catch (e) {
+    return false;
+  }
+}
+
 // 2. PWA 매니페스트 자가치유 (학교 시트 키를 start_url에 동적 각인)
 function updateDynamicPwaManifest() {
   const manifestEl = document.getElementById('pwaManifestLink');
   if (!manifestEl) return;
 
-  const currentGas = (typeof gasApiUrl !== 'undefined' && gasApiUrl) || safeStorage.getItem('lib_gas_url') || '';
-  const targetStartUrl = currentGas ? './?lib=' + encodeURIComponent(btoa(currentGas)) : '.';
+  const currentGas = String((typeof gasApiUrl !== 'undefined' && gasApiUrl) || safeStorage.getItem('lib_gas_url') || '').trim();
+  let targetStartUrl = '.';
+  if (isValidGasUrl(currentGas)) {
+    try {
+      targetStartUrl = './?lib=' + encodeURIComponent(btoa(currentGas));
+    } catch (e) {
+      targetStartUrl = '.';
+    }
+  }
 
   const dynamicManifest = {
     name: '꿈빛',
@@ -48,27 +67,44 @@ function updateDynamicPwaManifest() {
 
 // 3. URL 파라미터(?lib=...) 자동 감지 및 시트 키 복원
 function decodeLibParam(param) {
-  if (!param) return '';
+  const raw = String(param || '').trim();
+  if (!raw) return '';
+  if (/^https?:\/\//i.test(raw)) return raw;
+
+  const candidates = [raw];
   try {
-    if (param.startsWith('http')) return param;
-    const decoded = atob(decodeURIComponent(param));
-    if (decoded.startsWith('http')) return decoded;
+    const unescaped = decodeURIComponent(raw).trim();
+    if (unescaped && unescaped !== raw) candidates.push(unescaped);
   } catch (e) {}
-  return param;
+
+  for (const cand of candidates) {
+    if (/^https?:\/\//i.test(cand)) return cand;
+    try {
+      // 쿼리 전달 중 '+'가 공백으로 변형된 경우와 URL-safe Base64도 안전하게 복원
+      const normalized = cand.replace(/ /g, '+').replace(/-/g, '+').replace(/_/g, '/');
+      const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '=');
+      const decoded = atob(padded).trim();
+      if (/^https?:\/\//i.test(decoded)) return decoded;
+    } catch (e) {}
+  }
+
+  return '';
 }
 
 function initUrlParameters() {
   try {
     const urlParams = new URLSearchParams(window.location.search);
     const libParam = urlParams.get('lib') || urlParams.get('gas');
-    if (libParam) {
-      const decoded = decodeLibParam(libParam);
-      if (decoded && decoded.startsWith('http')) {
+    if (libParam && libParam.trim()) {
+      const decoded = decodeLibParam(libParam).trim();
+      if (isValidGasUrl(decoded)) {
         if (typeof gasApiUrl !== 'undefined') gasApiUrl = decoded;
         safeStorage.setItem('lib_gas_url', decoded);
         const inEl = document.getElementById('cfgGasUrlInput');
         if (inEl) inEl.value = decoded;
         showToast('🔗 학교 전용 시트 연동 키가 감지되어 자동 동기화되었습니다.');
+      } else {
+        showToast('⚠️ 유효하지 않은 학교 시트 연동 링크입니다. URL을 확인해 주세요.');
       }
     }
 
