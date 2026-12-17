@@ -1,6 +1,16 @@
 // =============================================================
 // [봉사위원 뷰: 당일 현황, 출석체크, 월별 캘린더, 순번표, 내 정보, 웰컴 게이트]
+// 의존성: js/state-utils.js(escapeHtml, getKoreaTodayStr 등), js/sos-engine.js(선택)
 // =============================================================
+
+// 인라인 JS 문자열(onclick/onchange 등) 내 따옴표·특수문자 안전 이스케이프 헬퍼
+function _escJsAttr(val) {
+  const jsEscaped = String(val == null ? '' : val)
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'")
+    .replace(/\r?\n/g, ' ');
+  return escapeHtml(jsEscaped);
+}
 
 // 1. 당일 현황 카드 렌더러 및 날짜 이동
 function renderTodaySlots() {
@@ -10,12 +20,14 @@ function renderTodaySlots() {
   const textEl = document.getElementById('todayStatusText');
   if (!container) return;
 
-  if (!currentDateStr) currentDateStr = formatDate(new Date());
+  const todayKst = getKoreaTodayStr();
+  if (!currentDateStr) currentDateStr = todayKst;
   if (dateInput) dateInput.value = currentDateStr;
 
   const curDate = parseDate(currentDateStr);
   const dayNames = ['일요일', '월요일', '화요일', '수요일', '목요일', '금요일', '토요일'];
   const dayName = dayNames[curDate.getDay()];
+  const dayShort = dayName.slice(0, 1);
   const status = checkDayStatusClient(curDate, currentDateStr);
 
   if (status.isClosed) {
@@ -26,8 +38,8 @@ function renderTodaySlots() {
         <div class="w-12 h-12 mx-auto rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center text-xl">
           <i class="fa-solid fa-mug-hot"></i>
         </div>
-        <h4 class="font-bold text-sm text-slate-800">${currentDateStr} (${dayName}) 도서관 휴관일</h4>
-        <p class="text-xs text-slate-500">${status.title}로 인해 오늘의 도서관 봉사 일정이 없습니다.</p>
+        <h4 class="font-bold text-sm text-slate-800">${escapeHtml(currentDateStr)} (${escapeHtml(dayName)}) 도서관 휴관일</h4>
+        <p class="text-xs text-slate-500">${escapeHtml(status.title)}로 인해 오늘의 도서관 봉사 일정이 없습니다.</p>
       </div>
     `;
     return;
@@ -39,13 +51,18 @@ function renderTodaySlots() {
 
   const myName = safeStorage.getItem('lib_my_name') || myVolunteerName || '';
   const cap = Math.max(1, parseInt(slotCapacity, 10) || 2);
-  const isTodayKst = (currentDateStr === getKoreaTodayStr());
+  const isTodayKst = (currentDateStr === todayKst);
+  const safeOverrides = (typeof getMergedOverrides === 'function')
+    ? getMergedOverrides(false)
+    : ((typeof overrideLog === 'object' && overrideLog) ? overrideLog : {});
+  const slots = Array.isArray(timeSlots) ? timeSlots : [];
+  const rosters = Array.isArray(rosterData) ? rosterData : [];
 
   let cardsHtml = '';
 
   if (isAdminLoggedIn) {
     cardsHtml += `
-      <div class="p-3 bg-slate-900 text-white rounded-xl text-xs flex items-center justify-between shadow-xs">
+      <div class="p-3 bg-slate-900 text-white rounded-xl text-xs flex items-center justify-between shadow-xs gap-2 flex-wrap">
         <div class="flex items-center space-x-2">
           <span class="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
           <span class="font-bold">👑 사서 관리자 직권 모드 활성화됨 (슬롯당 정원: ${cap}명)</span>
@@ -55,29 +72,37 @@ function renderTodaySlots() {
     `;
   }
 
-  timeSlots.forEach(slot => {
+  slots.forEach(slot => {
     const sNorm = normalizeTimeStr(slot.startTime);
-    const rMatch = rosterData.find(r => r.week === weekCycle && r.day.startsWith(dayName.slice(0, 1)) && normalizeTimeStr(r.time) === sNorm);
+    const slotNameSafe = String(slot.name || '');
+    const rMatch = rosters.find(r => r && r.week === weekCycle && String(r.day || '').startsWith(dayShort) && normalizeTimeStr(r.time) === sNorm);
 
     const roleIndices = Array.from({ length: cap }, (_, i) => i + 1);
     const allSlotWorkers = roleIndices.map(roleIdx => {
       const key = `${currentDateStr}_${sNorm}_${roleIdx}`;
-      const rec = overrideLog[key];
+      const rec = safeOverrides[key];
       const origName = (rMatch ? (rMatch[`name${roleIdx}`] || (roleIdx === 1 ? rMatch.name1 : (roleIdx === 2 ? rMatch.name2 : ''))) : '') || '공석';
 
-      const isReq = (rec && rec.status === 'REQUESTED');
-      const isAcc = (rec && rec.status === 'ACCEPTED');
-      const effName = isAcc ? rec.substitute : (isReq ? (rec.requester || origName) : origName);
+      const isSos = !!(rec && rec.status === 'SOS_OPEN');
+      const isReq = !!(rec && !isSos && (rec.status === 'REQUESTED' || (typeof isOpenRequestRec === 'function' && isOpenRequestRec(rec))));
+      const isAcc = !!(rec && rec.status === 'ACCEPTED');
+      const effName = isSos
+        ? '공석'
+        : (isAcc ? (rec.substitute || '공석') : (isReq ? (rec.requester || origName) : origName));
 
-      const attRec = attendanceLog[key] || (effName && effName !== '공석' ? attendanceLog[`${currentDateStr}_${sNorm}_${effName}`] : null);
-      const isAtt = !!(attRec && attRec.status === 'O');
-      const isMy = (myName && (effName === myName || (isReq && rec.requester === myName)));
+      const fallbackKey = (effName && effName !== '공석') ? `${currentDateStr}_${sNorm}_${effName}` : '';
+      const attRec = attendanceLog[key] || (fallbackKey ? attendanceLog[fallbackKey] : null);
+      const isAtt = !!(attRec && attRec.status === 'O' && !isSos);
       const isEmpty = (!effName || effName === '공석');
+      const isMy = !!(myName && !isEmpty && !isSos && (effName === myName || (isReq && rec.requester === myName)));
 
-      return { roleIdx, key, rec, origName, isReq, isAcc, effName, isAtt, isMy, isEmpty };
+      return { roleIdx, key, rec, origName, isSos, isReq, isAcc, effName, isAtt, isMy, isEmpty };
     });
 
-    const visibleWorkers = isAdminLoggedIn ? allSlotWorkers : allSlotWorkers.filter(w => !w.isEmpty);
+    // 일반 봉사위원 화면에서도 SOS_OPEN·대타 요청 슬롯은 반드시 노출
+    const visibleWorkers = isAdminLoggedIn
+      ? allSlotWorkers
+      : allSlotWorkers.filter(w => !w.isEmpty || w.isSos || w.isReq);
 
     let gridColsClass = 'grid-cols-1 md:grid-cols-2';
     if (cap === 1) gridColsClass = 'grid-cols-1';
@@ -87,8 +112,8 @@ function renderTodaySlots() {
       <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
         <div class="bg-slate-50/70 border-b border-slate-100 px-4 sm:px-5 py-3 flex items-center justify-between">
           <div class="flex items-center space-x-2">
-            <span class="w-6 h-6 rounded-lg bg-amber-100 text-amber-700 flex items-center justify-center text-xs font-bold">${slot.name.slice(0, 2)}</span>
-            <h4 class="font-bold text-xs sm:text-sm text-slate-800">${slot.name} (${slot.startTime} ~ ${slot.endTime})</h4>
+            <span class="w-6 h-6 rounded-lg bg-amber-100 text-amber-700 flex items-center justify-center text-xs font-bold">${escapeHtml(slotNameSafe.slice(0, 2))}</span>
+            <h4 class="font-bold text-xs sm:text-sm text-slate-800">${escapeHtml(slotNameSafe)} (${escapeHtml(slot.startTime)} ~ ${escapeHtml(slot.endTime)})</h4>
           </div>
           <span class="text-[11px] font-semibold text-slate-400">${cap}인 봉사 슬롯</span>
         </div>
@@ -102,23 +127,60 @@ function renderTodaySlots() {
             <div class="grid ${gridColsClass} gap-3.5">
               ${visibleWorkers.map(w => {
                 let cardStyle = 'border border-slate-200 rounded-xl p-3.5 transition-all bg-white flex flex-col justify-between space-y-3';
-                if (w.isReq) {
+                if (w.isSos) {
+                  cardStyle = 'border-2 border-rose-500 bg-rose-50/90 ring-2 ring-rose-300 rounded-xl p-3.5 shadow-sm flex flex-col justify-between space-y-3';
+                } else if (w.isReq) {
                   cardStyle = 'border-2 border-rose-500 bg-rose-50/90 ring-2 ring-rose-400 animate-pulse rounded-xl p-3.5 shadow-sm flex flex-col justify-between space-y-3';
                 } else if (w.isMy) {
                   cardStyle = 'border-2 border-amber-400 bg-amber-50/50 rounded-xl p-3.5 shadow-2xs flex flex-col justify-between space-y-3';
                 }
 
                 const roleLabel = (w.roleIdx === 1) ? '봉사위원 1' : (w.roleIdx === 2 ? '봉사위원 2' : `봉사위원 ${w.roleIdx}`);
-                const sosBtnHtml = (typeof renderEmptySlotAction === 'function') ? renderEmptySlotAction(w.key) : '';
+                const sosBtnHtml = ((w.isEmpty || w.isSos) && typeof renderEmptySlotAction === 'function')
+                  ? renderEmptySlotAction(w.key)
+                  : '';
+                const keyAttr = _escJsAttr(w.key);
+                const effAttr = _escJsAttr(w.effName);
+                const origAttr = _escJsAttr(w.origName);
+
+                let attendanceHtml = '';
+                if (w.isEmpty || w.isSos) {
+                  attendanceHtml = `<span class="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-slate-100 text-slate-400 border border-slate-200 shrink-0">${w.isSos ? '모집중' : '공석'}</span>`;
+                } else if (isAdminLoggedIn) {
+                  attendanceHtml = `
+                    <button type="button" onclick="toggleAttendanceCheck('${keyAttr}', '${effAttr}')" class="px-3 py-1.5 rounded-xl font-bold text-xs transition-all flex items-center space-x-1.5 shrink-0 ${w.isAtt ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs' : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200'}">
+                      <i class="fa-solid ${w.isAtt ? 'fa-circle-check text-emerald-200' : 'fa-circle text-slate-400'} text-xs"></i>
+                      <span>${w.isAtt ? '출석확인 (O)' : '미출석 (X)'}</span>
+                    </button>`;
+                } else if (w.isAtt) {
+                  attendanceHtml = `
+                    <button type="button" disabled class="px-3 py-1.5 rounded-xl font-bold text-xs flex items-center space-x-1.5 shrink-0 bg-emerald-600 text-white shadow-xs cursor-not-allowed opacity-95">
+                      <i class="fa-solid fa-circle-check text-emerald-200 text-xs"></i>
+                      <span>출석완료 (O)</span>
+                    </button>`;
+                } else {
+                  attendanceHtml = `
+                    <button type="button" onclick="toggleAttendanceCheck('${keyAttr}', '${effAttr}')" class="px-3 py-1.5 rounded-xl font-bold text-xs transition-all flex items-center space-x-1.5 shrink-0 ${isTodayKst ? 'bg-slate-100 hover:bg-amber-50 hover:border-amber-300 text-slate-700 border border-slate-200' : 'bg-slate-100 text-slate-400 border border-slate-200'}">
+                      <i class="fa-solid fa-circle text-slate-400 text-xs"></i>
+                      <span>미출석 (X)</span>
+                    </button>`;
+                }
 
                 return `
                   <div class="${cardStyle}">
                     <div>
-                      <div class="flex items-center justify-between mb-1.5">
+                      <div class="flex items-center justify-between mb-1.5 gap-1.5 flex-wrap">
                         <span class="text-[10px] font-bold px-2 py-0.5 rounded-md ${w.roleIdx === 1 ? 'bg-indigo-50 text-indigo-700 border border-indigo-200' : 'bg-slate-100 text-slate-600 border border-slate-200'}">
                           ${roleLabel}
                         </span>
-                        
+
+                        ${w.isSos ? `
+                          <span class="flex items-center space-x-1 text-[10px] font-extrabold text-white bg-rose-600 px-2 py-0.5 rounded-md shadow-2xs">
+                            <i class="fa-solid fa-triangle-exclamation"></i>
+                            <span>긴급 구인중</span>
+                          </span>
+                        ` : ''}
+
                         ${w.isReq ? `
                           <span class="flex items-center space-x-1 text-[10px] font-extrabold text-rose-600 bg-rose-100 px-2 py-0.5 rounded-md border border-rose-300 animate-bounce">
                             <i class="fa-solid fa-triangle-exclamation"></i>
@@ -126,82 +188,74 @@ function renderTodaySlots() {
                           </span>
                         ` : ''}
 
-                        ${w.isAcc ? `
+                        ${w.isAcc && !w.isEmpty ? `
                           <span class="text-[10px] font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded-md border border-blue-200">
-                            대타 참여 (${w.origName} 대신)
+                            대타 참여 (${escapeHtml(w.origName)} 대신)
                           </span>
                         ` : ''}
 
-                        ${!w.isReq && !w.isAcc && w.isMy ? `
+                        ${w.isAcc && w.isEmpty ? `
+                          <span class="text-[10px] font-bold text-slate-600 bg-slate-100 px-2 py-0.5 rounded-md border border-slate-200">
+                            공석 처리
+                          </span>
+                        ` : ''}
+
+                        ${!w.isSos && !w.isReq && !w.isAcc && w.isMy ? `
                           <span class="text-[10px] font-bold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-md border border-amber-300">
                             나의 활동일
                           </span>
                         ` : ''}
                       </div>
 
-                      <div class="flex items-center justify-between pt-1">
-                        <div>
-                          <div class="font-extrabold text-sm sm:text-base text-slate-900 tracking-tight flex items-center space-x-1.5">
-                            <span>${w.effName || '공석'}</span>${sosBtnHtml}
+                      <div class="flex items-center justify-between pt-1 gap-2">
+                        <div class="min-w-0">
+                          <div class="font-extrabold text-sm sm:text-base text-slate-900 tracking-tight flex items-center flex-wrap gap-1">
+                            <span>${escapeHtml(w.effName || '공석')}</span>${sosBtnHtml}
                             ${w.isMy ? '<span class="text-[10px] text-amber-700 font-bold bg-amber-100 px-1.5 py-0.2 rounded">[나]</span>' : ''}
                           </div>
-                          ${w.isReq && w.rec?.reason ? `<p class="text-[11px] text-rose-600 font-medium mt-0.5">사유: ${w.rec.reason}</p>` : ''}
+                          ${w.isSos && w.rec && w.rec.requester && w.rec.requester !== '공석' ? `<p class="text-[11px] text-rose-600 font-medium mt-0.5">긴급 구인 (${escapeHtml(w.rec.requester)}님 자리)</p>` : ''}
+                          ${w.isReq && w.rec && w.rec.reason ? `<p class="text-[11px] text-rose-600 font-medium mt-0.5">사유: ${escapeHtml(w.rec.reason)}</p>` : ''}
                         </div>
 
-                        ${isAdminLoggedIn
-                          ? `<button type="button" onclick="toggleAttendanceCheck('${w.key}', '${w.effName}')" class="px-3 py-1.5 rounded-xl font-bold text-xs transition-all flex items-center space-x-1.5 ${w.isAtt ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs' : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200'}">
-                              <i class="fa-solid ${w.isAtt ? 'fa-circle-check text-emerald-200' : 'fa-circle text-slate-400'} text-xs"></i>
-                              <span>${w.isAtt ? '출석확인 (O)' : '미출석 (X)'}</span>
-                            </button>`
-                          : (w.isAtt
-                              ? `<button type="button" disabled class="px-3 py-1.5 rounded-xl font-bold text-xs flex items-center space-x-1.5 bg-emerald-600 text-white shadow-xs cursor-not-allowed opacity-95">
-                                  <i class="fa-solid fa-circle-check text-emerald-200 text-xs"></i>
-                                  <span>출석완료 (O)</span>
-                                </button>`
-                              : `<button type="button" onclick="toggleAttendanceCheck('${w.key}', '${w.effName}')" class="px-3 py-1.5 rounded-xl font-bold text-xs transition-all flex items-center space-x-1.5 ${isTodayKst ? 'bg-slate-100 hover:bg-amber-50 hover:border-amber-300 text-slate-700 border border-slate-200' : 'bg-slate-100 text-slate-400 border border-slate-200'}">
-                                  <i class="fa-solid fa-circle text-slate-400 text-xs"></i>
-                                  <span>미출석 (X)</span>
-                                </button>`
-                            )
-                        }
+                        ${attendanceHtml}
                       </div>
                     </div>
 
                     ${isAdminLoggedIn ? `
                       <div class="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
-                        <div class="flex items-center space-x-1 flex-grow">
-                          <select id="adminSwapSelect_${w.key}" class="w-full p-1.5 text-xs border border-slate-200 rounded-lg bg-white font-medium focus:ring-2 focus:ring-slate-900/20 focus:outline-none">
+                        <div class="flex items-center space-x-1 flex-grow min-w-0">
+                          <select id="adminSwapSelect_${escapeHtml(w.key)}" class="w-full p-1.5 text-xs border border-slate-200 rounded-lg bg-white font-medium focus:ring-2 focus:ring-slate-900/20 focus:outline-none">
                             <option value="">-- 위원 교체 --</option>
                             <option value="공석">⬜ 공석 </option>
-                            ${membersData.map(m => `<option value="${m.name}" ${m.name === w.effName ? 'selected' : ''}>${m.name} (${m.phone ? m.phone.slice(-4) : '****'})</option>`).join('')}
+                            ${membersData.map(m => `<option value="${escapeHtml(m.name)}" ${m.name === w.effName ? 'selected' : ''}>${escapeHtml(m.name)} (${escapeHtml(m.phone ? String(m.phone).slice(-4) : '****')})</option>`).join('')}
                           </select>
-                          <button type="button" onclick="applyAdminQuickSwap('${w.key}', '${w.origName}')" class="px-2.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold transition-all shrink-0">교체</button>
+                          <button type="button" onclick="applyAdminQuickSwap('${keyAttr}', '${origAttr}')" class="px-2.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold transition-all shrink-0">교체</button>
                         </div>
-                        ${(w.isAcc || w.isReq) ? `
-                          <button type="button" onclick="resetAdminSwap('${w.key}')" class="px-2 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-lg text-[11px] font-bold transition-colors shrink-0">✕ 원복</button>
+                        ${(w.isAcc || w.isReq || w.isSos) ? `
+                          <button type="button" onclick="resetAdminSwap('${keyAttr}')" class="px-2 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-lg text-[11px] font-bold transition-colors shrink-0">✕ 원복</button>
                         ` : ''}
                       </div>
                     ` : `
                       <div class="pt-1 flex items-center justify-end space-x-2">
-                        ${w.isReq ? `
-                          ${(myName && myName === w.rec?.requester) ? `
-                            <button type="button" onclick="cancelSubstituteRequest('${w.key}')" class="px-3 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-xl text-xs font-bold transition-colors">
+                        ${w.isSos ? '' : (w.isReq ? `
+                          ${(myName && myName === (w.rec && w.rec.requester)) ? `
+                            <button type="button" onclick="cancelSubstituteRequest('${keyAttr}')" class="px-3 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-xl text-xs font-bold transition-colors">
                               ✕ 대타 요청 취소
                             </button>
                           ` : `
-                            <button type="button" onclick="openSubAcceptModal('${w.key}', '${w.origName}')" class="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-xs transition-all flex items-center space-x-1 animate-bounce">
+                            <button type="button" onclick="openSubAcceptModal('${keyAttr}', '${origAttr}')" class="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-xs transition-all flex items-center space-x-1 animate-bounce">
                               <i class="fa-solid fa-hand-holding-heart text-[11px]"></i>
                               <span>✋ 내가 대타 서기</span>
                             </button>
                           `}
                         ` : `
-                          ${(myName && (w.effName === myName || w.origName === myName)) ? `
-                            <button type="button" onclick="openSubReqModal('${w.key}', '${w.origName}')" class="px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-xl text-xs font-bold transition-colors flex items-center space-x-1">
+                          ${(myName && !w.isEmpty && w.effName === myName) ? `
+                            <button type="button" onclick="openSubReqModal('${keyAttr}', '${origAttr}')" class="px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-xl text-xs font-bold transition-colors flex items-center space-x-1">
                               <i class="fa-solid fa-bullhorn text-[11px]"></i>
                               <span>🚨 대타 요청</span>
                             </button>
                           ` : ''}
-                        `}
+                        `)}
                       </div>
                     `}
                   </div>
@@ -218,7 +272,7 @@ function renderTodaySlots() {
 }
 
 function changeCurrentDate(offset) {
-  const cur = parseDate(currentDateStr);
+  const cur = parseDate(currentDateStr || getKoreaTodayStr());
   cur.setDate(cur.getDate() + offset);
   currentDateStr = formatDate(cur);
   renderTodaySlots();
@@ -232,12 +286,17 @@ function onDateInputChange(val) {
 }
 
 function setTodayDate() {
-  currentDateStr = formatDate(new Date());
+  currentDateStr = getKoreaTodayStr();
   renderTodaySlots();
 }
 
 // 2. 출석체크 토글 및 보호 저장
 function toggleAttendanceCheck(slotKey, workerName) {
+  if (!workerName || workerName === '공석') {
+    showToast('⚠️ 공석 슬롯은 출석 체크할 수 없습니다.');
+    return;
+  }
+
   const myName = safeStorage.getItem('lib_my_name') || myVolunteerName || '';
 
   if (!isAdminLoggedIn) {
@@ -252,8 +311,8 @@ function toggleAttendanceCheck(slotKey, workerName) {
     }
   }
 
-  const parts = slotKey.split('_');
-  const datePart = parts[0] || currentDateStr;
+  const parts = String(slotKey).split('_');
+  const datePart = parts[0] || currentDateStr || getKoreaTodayStr();
   const timePart = parts[1] || '';
   const rolePart = parts[2] || '1';
   const fallbackKey = `${datePart}_${timePart}_${workerName}`;
@@ -330,6 +389,12 @@ function renderCalendar() {
   const dayNames = ['일', '월', '화', '수', '목', '금', '토'];
   const cap = Math.max(1, parseInt(slotCapacity, 10) || 2);
   const myName = safeStorage.getItem('lib_my_name') || myVolunteerName || '';
+  const todayKst = getKoreaTodayStr();
+  const safeOverrides = (typeof getMergedOverrides === 'function')
+    ? getMergedOverrides(false)
+    : ((typeof overrideLog === 'object' && overrideLog) ? overrideLog : {});
+  const slots = Array.isArray(timeSlots) ? timeSlots : [];
+  const rosters = Array.isArray(rosterData) ? rosterData : [];
 
   let cellsHtml = '';
 
@@ -343,31 +408,61 @@ function renderCalendar() {
     const dayOfWeek = curDate.getDay();
     const dayShort = dayNames[dayOfWeek];
     const status = checkDayStatusClient(curDate, dateStr);
-    const isToday = (dateStr === formatDate(new Date()));
+    const isToday = (dateStr === todayKst);
 
     let chipsHtml = '';
     if (status.isClosed) {
-      chipsHtml = `<div class="text-[10px] text-slate-400 font-medium py-1 px-1 bg-slate-50 rounded">${status.title}</div>`;
+      chipsHtml = `<div class="text-[10px] text-slate-400 font-medium py-1 px-1 bg-slate-50 rounded">${escapeHtml(status.title)}</div>`;
     } else {
       const weekCycle = calculateContinuousWeekCycle(curDate, cycleBaseDate, cycleBaseWeek, cycleType);
-      timeSlots.forEach(slot => {
+      slots.forEach(slot => {
         const sNorm = normalizeTimeStr(slot.startTime);
-        const rMatch = rosterData.find(r => r.week === weekCycle && r.day.startsWith(dayShort) && normalizeTimeStr(r.time) === sNorm);
+        const rMatch = rosters.find(r => r && r.week === weekCycle && String(r.day || '').startsWith(dayShort) && normalizeTimeStr(r.time) === sNorm);
         const workers = [];
+        let sosCount = 0;
+        const reqWorkers = [];
 
         for (let r = 1; r <= cap; r++) {
           const k = `${dateStr}_${sNorm}_${r}`;
-          const rec = overrideLog[k];
+          const rec = safeOverrides[k];
           const orig = rMatch ? (rMatch[`name${r}`] || (r === 1 ? rMatch.name1 : (r === 2 ? rMatch.name2 : ''))) : '';
-          const eff = (rec && rec.status === 'ACCEPTED' && rec.substitute) ? rec.substitute : (rec?.requester || orig || '');
-          if (eff && eff !== '공석') workers.push(eff);
+          const isSos = !!(rec && rec.status === 'SOS_OPEN');
+          const isReq = !!(rec && !isSos && (rec.status === 'REQUESTED' || (typeof isOpenRequestRec === 'function' && isOpenRequestRec(rec))));
+          const isAcc = !!(rec && rec.status === 'ACCEPTED');
+
+          if (isSos) {
+            sosCount += 1;
+          } else if (isReq) {
+            const rqName = String(rec.requester || orig || '').trim();
+            reqWorkers.push(rqName && rqName !== '공석' ? rqName : '대타');
+          } else {
+            const eff = isAcc ? String(rec.substitute || '').trim() : String(orig || '').trim();
+            if (eff && eff !== '공석') workers.push(eff);
+          }
         }
 
         if (workers.length > 0) {
           const hasMe = (myName && workers.includes(myName));
           chipsHtml += `
-            <div class="text-[10px] font-bold py-0.5 px-1.5 rounded truncate ${hasMe ? 'bg-amber-100 text-amber-800 border border-amber-300' : 'bg-slate-100 text-slate-700'}">
-              ${workers.join('/')}
+            <div class="text-[10px] font-bold py-0.5 px-1.5 rounded truncate ${hasMe ? 'bg-amber-100 text-amber-800 border border-amber-300' : 'bg-slate-100 text-slate-700'}" title="${escapeHtml(workers.join('/'))}">
+              ${escapeHtml(workers.join('/'))}
+            </div>
+          `;
+        }
+
+        if (sosCount > 0) {
+          chipsHtml += `
+            <div class="text-[10px] font-extrabold py-0.5 px-1 rounded truncate bg-rose-100 text-rose-700 border border-rose-300" title="긴급 구인 ${sosCount}건">
+              🚨 대타구함${sosCount > 1 ? `(${sosCount})` : ''}
+            </div>
+          `;
+        }
+
+        if (reqWorkers.length > 0) {
+          const reqTitle = reqWorkers.join(', ');
+          chipsHtml += `
+            <div class="text-[10px] font-extrabold py-0.5 px-1 rounded truncate bg-amber-50 text-rose-600 border border-rose-300" title="대타 요청: ${escapeHtml(reqTitle)}">
+              🙋 대타요청${reqWorkers.length > 1 ? `(${reqWorkers.length})` : ''}
             </div>
           `;
         }
@@ -375,7 +470,7 @@ function renderCalendar() {
     }
 
     cellsHtml += `
-      <div onclick="selectCalendarDate('${dateStr}')" class="min-h-[90px] p-1.5 border-b border-r border-slate-100 hover:bg-amber-50/30 transition-colors cursor-pointer flex flex-col justify-between">
+      <div onclick="selectCalendarDate('${_escJsAttr(dateStr)}')" class="min-h-[90px] p-1.5 border-b border-r border-slate-100 hover:bg-amber-50/30 transition-colors cursor-pointer flex flex-col justify-between">
         <div class="flex items-center justify-between">
           <span class="text-xs font-bold ${isToday ? 'w-5 h-5 rounded-full bg-amber-500 text-white flex items-center justify-center text-[10px]' : (dayOfWeek === 0 ? 'text-rose-600' : (dayOfWeek === 6 ? 'text-blue-600' : 'text-slate-700'))}">
             ${d}
@@ -399,9 +494,9 @@ function changeCalendarMonth(offset) {
 }
 
 function setCalendarToThisMonth() {
-  const now = new Date();
-  calendarYear = now.getFullYear();
-  calendarMonth = now.getMonth() + 1;
+  const parts = getKoreaTodayStr().split('-');
+  calendarYear = parseInt(parts[0], 10) || new Date().getFullYear();
+  calendarMonth = parseInt(parts[1], 10) || (new Date().getMonth() + 1);
   renderCalendar();
 }
 
@@ -425,6 +520,11 @@ function exportCurrentCalendarToGoogleSheet() {
   const lastDate = new Date(calendarYear, calendarMonth, 0).getDate();
   const dayNames = ['일', '월', '화', '수', '목', '금', '토'];
   const cap = Math.max(1, parseInt(slotCapacity, 10) || 2);
+  const safeOverrides = (typeof getMergedOverrides === 'function')
+    ? getMergedOverrides(false)
+    : ((typeof overrideLog === 'object' && overrideLog) ? overrideLog : {});
+  const slots = Array.isArray(timeSlots) ? timeSlots : [];
+  const rosters = Array.isArray(rosterData) ? rosterData : [];
   const scheduleRows = [];
 
   for (let d = 1; d <= lastDate; d++) {
@@ -441,21 +541,25 @@ function exportCurrentCalendarToGoogleSheet() {
       scheduleRows.push(closedRow);
     } else {
       const weekCycle = calculateContinuousWeekCycle(curDate, cycleBaseDate, cycleBaseWeek, cycleType);
-      timeSlots.forEach(slot => {
+      slots.forEach(slot => {
         const sNorm = normalizeTimeStr(slot.startTime);
-        const rMatch = rosterData.find(r => r.week === weekCycle && r.day.startsWith(dayName) && normalizeTimeStr(r.time) === sNorm);
+        const rMatch = rosters.find(r => r && r.week === weekCycle && String(r.day || '').startsWith(dayName) && normalizeTimeStr(r.time) === sNorm);
         const workerNames = [];
         const notes = [];
 
         for (let r = 1; r <= cap; r++) {
           const k = `${dateStr}_${sNorm}_${r}`;
-          const rec = overrideLog[k];
+          const rec = safeOverrides[k];
           const orig = rMatch ? (rMatch[`name${r}`] || (r === 1 ? rMatch.name1 : (r === 2 ? rMatch.name2 : ''))) : '';
-          const eff = (rec && rec.status === 'ACCEPTED' && rec.substitute) ? rec.substitute : (rec?.requester || orig || '공석');
+          const isSos = !!(rec && rec.status === 'SOS_OPEN');
+          const isReq = !!(rec && !isSos && (rec.status === 'REQUESTED' || (typeof isOpenRequestRec === 'function' && isOpenRequestRec(rec))));
+          const isAcc = !!(rec && rec.status === 'ACCEPTED');
+          const eff = isSos ? '공석' : (isAcc ? (rec.substitute || '공석') : (isReq ? (rec.requester || orig || '공석') : (orig || '공석')));
           workerNames.push(eff || '공석');
 
-          if (rec && rec.status === 'ACCEPTED') notes.push(`[위원${r} 대타] ${rec.substitute}`);
-          if (rec && rec.status === 'REQUESTED') notes.push(`[위원${r} 대타요청]`);
+          if (isSos) notes.push(`[위원${r} 긴급구인]`);
+          else if (isReq) notes.push(`[위원${r} 대타요청]`);
+          else if (isAcc) notes.push(eff === '공석' ? `[위원${r} 공석]` : `[위원${r} 대타] ${rec.substitute}`);
         }
 
         scheduleRows.push([
@@ -486,21 +590,32 @@ function exportCurrentCalendarToGoogleSheet() {
       const weekCycle = calculateContinuousWeekCycle(curDate, cycleBaseDate, cycleBaseWeek, cycleType);
       let cellText = `${d}일 [${weekCycle}주]\n`;
 
-      timeSlots.forEach(slot => {
+      slots.forEach(slot => {
         const sNorm = normalizeTimeStr(slot.startTime);
-        const rMatch = rosterData.find(r => r.week === weekCycle && r.day.startsWith(dayShort) && normalizeTimeStr(r.time) === sNorm);
+        const rMatch = rosters.find(r => r && r.week === weekCycle && String(r.day || '').startsWith(dayShort) && normalizeTimeStr(r.time) === sNorm);
         const workers = [];
 
         for (let r = 1; r <= cap; r++) {
           const k = `${dateStr}_${sNorm}_${r}`;
-          const rec = overrideLog[k];
+          const rec = safeOverrides[k];
           const orig = rMatch ? (rMatch[`name${r}`] || (r === 1 ? rMatch.name1 : (r === 2 ? rMatch.name2 : ''))) : '';
-          const eff = (rec && rec.status === 'ACCEPTED' && rec.substitute) ? rec.substitute : (rec?.requester || orig || '공석');
-          if (eff && eff !== '공석') workers.push(eff);
+          const isSos = !!(rec && rec.status === 'SOS_OPEN');
+          const isReq = !!(rec && !isSos && (rec.status === 'REQUESTED' || (typeof isOpenRequestRec === 'function' && isOpenRequestRec(rec))));
+          const isAcc = !!(rec && rec.status === 'ACCEPTED');
+
+          if (isSos) {
+            workers.push('🚨대타구함');
+          } else if (isReq) {
+            const rqName = String(rec.requester || orig || '대타').trim();
+            workers.push(`🙋${rqName}(요청)`);
+          } else {
+            const eff = isAcc ? String(rec.substitute || '').trim() : String(orig || '').trim();
+            if (eff && eff !== '공석') workers.push(eff);
+          }
         }
 
         if (workers.length > 0) {
-          cellText += `${slot.startTime.slice(0, 5)} ${workers.join('/')}\n`;
+          cellText += `${String(slot.startTime || '').slice(0, 5)} ${workers.join('/')}\n`;
         }
       });
 
@@ -534,8 +649,31 @@ function exportCurrentCalendarToGoogleSheet() {
   });
 }
 
-// 4. 상세 순번표 렌더러 및 주차 필터
+// 4. 상세 순번표 렌더러 및 동적 주차 필터 (1주 / 2주 / 4주)
+function renderRosterWeekFilterButtons() {
+  const group = document.getElementById('rosterWeekFilterGroup');
+  const weekLimit = (cycleType === '1주') ? 1 : ((cycleType === '1달') ? 4 : 2);
+  if (rosterFilterWeek > weekLimit) {
+    rosterFilterWeek = 0;
+  }
+  if (!group) return;
+
+  const weeks = [0];
+  for (let w = 1; w <= weekLimit; w++) weeks.push(w);
+
+  group.innerHTML = weeks.map(w => {
+    const isActive = (w === rosterFilterWeek);
+    const label = (w === 0) ? '전체' : `${w}주차`;
+    const cls = isActive
+      ? 'px-3 py-1.5 text-xs font-bold rounded-lg bg-slate-900 text-white whitespace-nowrap'
+      : 'px-3 py-1.5 text-xs font-bold rounded-lg bg-slate-100 text-slate-600 hover:bg-slate-200 whitespace-nowrap';
+    return `<button type="button" onclick="filterRosterByWeek(${w})" id="rosterFilter-${w}" class="${cls}">${label}</button>`;
+  }).join('');
+}
+
 function renderRosterTable() {
+  renderRosterWeekFilterButtons();
+
   const tbody = document.getElementById('rosterTableBody');
   if (!tbody) return;
 
@@ -558,8 +696,10 @@ function renderRosterTable() {
   const searchInput = document.getElementById('rosterSearchInput');
   const query = searchInput ? searchInput.value.trim().toLowerCase() : '';
   const myName = safeStorage.getItem('lib_my_name') || myVolunteerName || '';
+  const rosters = Array.isArray(rosterData) ? rosterData : [];
 
-  const filtered = rosterData.filter(r => {
+  const filtered = rosters.filter(r => {
+    if (!r) return false;
     if (rosterFilterWeek > 0 && r.week !== rosterFilterWeek) return false;
     if (query) {
       let namesStr = '';
@@ -579,6 +719,10 @@ function renderRosterTable() {
 
   tbody.innerHTML = filtered.map(r => {
     let colsHtml = '';
+    const wNum = Number(r.week) || 1;
+    const dayAttr = _escJsAttr(r.day);
+    const timeAttr = _escJsAttr(r.time);
+
     for (let i = 1; i <= cap; i++) {
       const workerName = r[`name${i}`] || (i === 1 ? r.name1 : (i === 2 ? r.name2 : '')) || '';
       const isMy = (myName && workerName === myName);
@@ -586,7 +730,7 @@ function renderRosterTable() {
       if (isAdminLoggedIn && typeof getScheduleMemberSelectOptions === 'function') {
         colsHtml += `
           <td class="p-2 min-w-[86px]">
-            <select onchange="updateScheduleAssignment(${r.week}, '${r.day}', '${r.time}', ${i}, this.value)" class="w-full p-1.5 text-xs border border-slate-200 rounded-lg bg-white font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500/20">
+            <select onchange="updateScheduleAssignment(${wNum}, '${dayAttr}', '${timeAttr}', ${i}, this.value)" class="w-full p-1.5 text-xs border border-slate-200 rounded-lg bg-white font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500/20">
               ${getScheduleMemberSelectOptions(workerName)}
             </select>
           </td>
@@ -594,7 +738,7 @@ function renderRosterTable() {
       } else {
         colsHtml += `
           <td class="p-3 min-w-[86px]">
-            <span class="font-bold ${isMy ? 'text-amber-700 bg-amber-100 px-2 py-0.5 rounded-md border border-amber-300' : 'text-slate-800'}">${workerName || '공석'}</span>
+            <span class="font-bold ${isMy ? 'text-amber-700 bg-amber-100 px-2 py-0.5 rounded-md border border-amber-300' : 'text-slate-800'}">${escapeHtml(workerName || '공석')}</span>
           </td>
         `;
       }
@@ -602,9 +746,9 @@ function renderRosterTable() {
 
     return `
       <tr class="hover:bg-slate-50 transition-colors">
-        <td class="p-3 text-center font-bold text-slate-600">${r.week}주차</td>
-        <td class="p-3 text-center font-semibold text-slate-700">${r.day}</td>
-        <td class="p-3 text-center font-mono font-medium text-slate-600">${r.time}</td>
+        <td class="p-3 text-center font-bold text-slate-600">${wNum}주차</td>
+        <td class="p-3 text-center font-semibold text-slate-700">${escapeHtml(r.day)}</td>
+        <td class="p-3 text-center font-mono font-medium text-slate-600">${escapeHtml(r.time)}</td>
         ${colsHtml}
       </tr>
     `;
@@ -612,15 +756,9 @@ function renderRosterTable() {
 }
 
 function filterRosterByWeek(weekNum) {
-  rosterFilterWeek = weekNum;
-  [0, 1, 2].forEach(w => {
-    const btn = document.getElementById(`rosterFilter-${w}`);
-    if (btn) {
-      btn.className = (w === weekNum)
-        ? 'px-3 py-1.5 text-xs font-bold rounded-lg bg-slate-900 text-white'
-        : 'px-3 py-1.5 text-xs font-bold rounded-lg bg-slate-100 text-slate-600 hover:bg-slate-200';
-    }
-  });
+  const num = parseInt(weekNum, 10) || 0;
+  const weekLimit = (cycleType === '1주') ? 1 : ((cycleType === '1달') ? 4 : 2);
+  rosterFilterWeek = (num >= 1 && num <= weekLimit) ? num : 0;
   renderRosterTable();
 }
 
@@ -654,7 +792,7 @@ function submitGateFirstRegistration() {
   const phone = phoneInput ? phoneInput.value.trim() : '';
 
   if (!name) { showToast('성함을 입력해 주세요.'); return; }
-  if (!phone || phone.length < 4) { showToast('전화번호 끝 4자리를 정확히 입력해 주세요.'); return; }
+  if (!/^\d{4}$/.test(phone)) { showToast('전화번호 끝 4자리를 정확히 입력해 주세요.'); return; }
   if (!consentCheck || !consentCheck.checked) { showToast('개인정보 수집 및 이용에 동의해 주세요.'); return; }
 
   myVolunteerName = name;
@@ -687,9 +825,14 @@ function updateUserBadgeUI() {
   const myName = safeStorage.getItem('lib_my_name') || myVolunteerName;
 
   if (myName && badge && nameText) {
-    badge.classList.remove('hidden');
+    // 360px 모바일 헤더 밀림 방지를 위해 index.html과 동일하게 hidden sm:flex 정합성 유지
+    badge.classList.remove('flex');
+    badge.classList.add('hidden', 'sm:flex', 'items-center', 'max-w-[140px]', 'lg:max-w-[200px]');
+    nameText.classList.add('truncate');
     nameText.textContent = `${myName} 위원님`;
+    badge.title = `${myName} 위원님 (클릭하여 사용자 전환)`;
   } else if (badge) {
+    badge.classList.remove('flex', 'sm:flex');
     badge.classList.add('hidden');
   }
 }
@@ -711,7 +854,9 @@ function renderMyTab() {
   }
 
   const cap = Math.max(1, parseInt(slotCapacity, 10) || 2);
-  const myRosters = rosterData.filter(r => {
+  const rosters = Array.isArray(rosterData) ? rosterData : [];
+  const myRosters = rosters.filter(r => {
+    if (!r) return false;
     for (let i = 1; i <= cap; i++) {
       const w = r[`name${i}`] || (i === 1 ? r.name1 : (i === 2 ? r.name2 : ''));
       if (w === myName) return true;
@@ -724,8 +869,8 @@ function renderMyTab() {
   } else {
     summaryEl.innerHTML = myRosters.map(r => `
       <div class="flex items-center justify-between py-1 border-b border-slate-100 last:border-none">
-        <span class="font-bold text-slate-800">${r.week}주차 ${r.day}</span>
-        <span class="font-mono text-amber-700 font-semibold">${r.time}</span>
+        <span class="font-bold text-slate-800">${Number(r.week) || 1}주차 ${escapeHtml(r.day)}</span>
+        <span class="font-mono text-amber-700 font-semibold">${escapeHtml(r.time)}</span>
       </div>
     `).join('');
   }
