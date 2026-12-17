@@ -5,6 +5,113 @@
 
 let scheduleAssignActiveWeek = 1;
 
+const TIME_SLOTS_DIRTY_KEY = 'lib_time_slots_dirty';
+const TIME_SLOTS_DIRTY_TTL_MS = 10 * 60 * 1000;
+
+// 시간대 정규화 시그니처 생성 (js/api-gas.js의 normalizedSlots 규칙과 동일)
+function getTimeSlotsSignature(slots) {
+  if (!Array.isArray(slots)) return '[]';
+  const normalized = slots
+    .filter(s => s && typeof s === 'object' && (s.name || s.startTime))
+    .map((s, idx) => ({
+      name: String(s.name || `시간대 ${idx + 1}`).trim(),
+      startTime: normalizeTimeStr(s.startTime || ''),
+      endTime: normalizeTimeStr(s.endTime || '')
+    }))
+    .filter(s => s.startTime);
+  return JSON.stringify(normalized);
+}
+
+// 시간대 미확인 변경(dirty) 상태 조회 (메모리 우선, safeStorage 폴백)
+function readTimeSlotsDirtyState() {
+  if (window._timeSlotsDirty && window._timeSlotsDirtyAt) {
+    return { ts: Number(window._timeSlotsDirtyAt) || 0, sig: window._timeSlotsDirtySig || '' };
+  }
+  try {
+    const raw = safeStorage.getItem(TIME_SLOTS_DIRTY_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && parsed.ts) {
+      return { ts: Number(parsed.ts) || 0, sig: String(parsed.sig || '') };
+    }
+  } catch (e) {}
+  return null;
+}
+
+// 시간대 로컬 변경 보호 플래그 활성화 (시트 연동 상태에서만 기록)
+function markTimeSlotsDirty() {
+  if (typeof gasApiUrl === 'undefined' || !gasApiUrl) return;
+  const ts = Date.now();
+  const sig = getTimeSlotsSignature(timeSlots);
+  window._timeSlotsDirty = true;
+  window._timeSlotsDirtyAt = ts;
+  window._timeSlotsDirtySig = sig;
+  try {
+    safeStorage.setItem(TIME_SLOTS_DIRTY_KEY, JSON.stringify({ ts, sig }));
+  } catch (e) {}
+}
+
+// 시간대 로컬 변경 보호 플래그 해제 (서버 일치 확인·연동 해제·전환 시 호출)
+function clearTimeSlotsDirty() {
+  window._timeSlotsDirty = false;
+  window._timeSlotsDirtyAt = 0;
+  window._timeSlotsDirtySig = '';
+  try {
+    safeStorage.removeItem(TIME_SLOTS_DIRTY_KEY);
+  } catch (e) {}
+}
+
+// 폴링 수신 시 로컬 시간대 편집·미반영 변경 보호 여부 판별 (6-2단계 api-gas.js 연동)
+function isTimeSlotsProtectedFromSync(serverSlots) {
+  if (typeof activeEditingSlotId !== 'undefined' && activeEditingSlotId !== null) {
+    return true;
+  }
+
+  const dirty = readTimeSlotsDirtyState();
+  if (!dirty || !dirty.ts) return false;
+
+  if (Array.isArray(serverSlots) && serverSlots.length > 0) {
+    const serverSig = getTimeSlotsSignature(serverSlots);
+    const localSig = dirty.sig || getTimeSlotsSignature(timeSlots);
+    if (serverSig === localSig) {
+      clearTimeSlotsDirty();
+      return false;
+    }
+  }
+
+  if (Date.now() - dirty.ts < TIME_SLOTS_DIRTY_TTL_MS) {
+    return true;
+  }
+
+  clearTimeSlotsDirty();
+  return false;
+}
+
+// 현재 운영 설정·시간대를 구글 시트(시스템 설정 탭)로 즉시 전송
+function postSystemConfigToGas() {
+  if (typeof gasApiUrl === 'undefined' || !gasApiUrl) return Promise.resolve();
+  return fetch(gasApiUrl, {
+    method: 'POST',
+    mode: 'no-cors',
+    keepalive: true,
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      action: 'saveSystemConfig',
+      libraryName: orgName,
+      adminName: adminName,
+      adminId: adminId,
+      adminPassword: adminPw,
+      cycleType: cycleType,
+      cycleBaseDate: cycleBaseDate,
+      cycleBaseWeek: cycleBaseWeek,
+      slotCapacity: slotCapacity,
+      operatingDays: operatingDays,
+      autoHolidaysClose: autoHolidaysClose,
+      timeSlots: timeSlots
+    })
+  }).catch(() => {});
+}
+
 // 인라인 JS 문자열(onclick/onchange 등) 안전 이스케이프 헬퍼
 function _escAdminAttr(val) {
   if (typeof _escJsAttr === 'function') return _escJsAttr(val);
@@ -158,6 +265,7 @@ function saveBasicSettingsFromUI() {
   }
 
   safeStorage.setItem('lib_time_slots', JSON.stringify(timeSlots));
+  markTimeSlotsDirty();
 
   const topOrg = document.getElementById('topBarOrgName');
   const covOrg = document.getElementById('coverOrgName');
@@ -168,35 +276,27 @@ function saveBasicSettingsFromUI() {
   showToast(`도서관 기본 운영 설정이 저장되었습니다. (정원: ${slotCapacity}명, ${operatingDays.join(',')} 운영)`);
   if (typeof renderAllViews === 'function') renderAllViews();
 
-  if (gasApiUrl) {
-    fetch(gasApiUrl, {
-      method: 'POST',
-      mode: 'no-cors',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({
-        action: 'saveSystemConfig',
-        libraryName: orgName,
-        adminName: adminName,
-        adminId: adminId,
-        adminPassword: adminPw,
-        cycleType: cycleType,
-        cycleBaseDate: cycleBaseDate,
-        cycleBaseWeek: cycleBaseWeek,
-        slotCapacity: slotCapacity,
-        operatingDays: operatingDays,
-        autoHolidaysClose: autoHolidaysClose,
-        timeSlots: timeSlots
-      })
-    }).catch(() => {});
-  }
+  postSystemConfigToGas();
 }
 
 // 3. 운영 시간대 빌더
-function renderTimeSlotsManager() {
+function renderTimeSlotsManager(force = false) {
   const tbody = document.getElementById('cfgTimeSlotsTableBody');
   if (!tbody) return;
 
   const slots = Array.isArray(timeSlots) ? timeSlots : [];
+  if (activeEditingSlotId !== null && !slots.some(s => s && s.id === activeEditingSlotId)) {
+    activeEditingSlotId = null;
+  }
+
+  // 인라인 편집 중 20초 자동 폴링이 재렌더링하더라도 입력값과 포커스를 유지
+  if (!force && activeEditingSlotId !== null) {
+    const activeInput = document.getElementById(`editSlotName_${activeEditingSlotId}`);
+    if (activeInput && tbody.contains(activeInput)) {
+      return;
+    }
+  }
+
   tbody.innerHTML = slots.map((slot, idx) => {
     const isEditing = (activeEditingSlotId === slot.id);
     const idHtml = escapeHtml(slot.id);
@@ -253,12 +353,12 @@ function renderTimeSlotsManager() {
 
 function startEditTimeSlot(slotId) {
   activeEditingSlotId = slotId;
-  renderTimeSlotsManager();
+  renderTimeSlotsManager(true);
 }
 
 function cancelEditTimeSlot() {
   activeEditingSlotId = null;
-  renderTimeSlotsManager();
+  renderTimeSlotsManager(true);
 }
 
 function saveEditedTimeSlot(slotId) {
@@ -284,10 +384,12 @@ function saveEditedTimeSlot(slotId) {
 
   activeEditingSlotId = null;
   safeStorage.setItem('lib_time_slots', JSON.stringify(timeSlots));
-  renderTimeSlotsManager();
+  markTimeSlotsDirty();
+  renderTimeSlotsManager(true);
   if (typeof renderTodaySlots === 'function') renderTodaySlots();
   if (typeof renderCalendar === 'function') renderCalendar();
-  showToast(`✓ '${newName}' 시간대가 수정되었습니다.`);
+  postSystemConfigToGas();
+  showToast(gasApiUrl ? `✓ '${newName}' 시간대가 수정되어 구글 시트에 반영 요청되었습니다.` : `✓ '${newName}' 시간대가 수정되었습니다.`);
 }
 
 function showAddTimeSlotRow() {
@@ -317,13 +419,15 @@ function confirmAddNewTimeSlot() {
   if (!Array.isArray(timeSlots)) timeSlots = [];
   timeSlots.push({ id: 't_' + Date.now(), name, startTime: start, endTime: end });
   safeStorage.setItem('lib_time_slots', JSON.stringify(timeSlots));
+  markTimeSlotsDirty();
 
   if (nameInput) nameInput.value = '';
   hideAddTimeSlotRow();
-  renderTimeSlotsManager();
+  renderTimeSlotsManager(true);
   if (typeof renderTodaySlots === 'function') renderTodaySlots();
   if (typeof renderCalendar === 'function') renderCalendar();
-  showToast(`'${name}' 시간대가 추가되었습니다.`);
+  postSystemConfigToGas();
+  showToast(gasApiUrl ? `'${name}' 시간대가 추가되어 구글 시트에 반영 요청되었습니다.` : `'${name}' 시간대가 추가되었습니다.`);
 }
 
 function deleteTimeSlot(slotId) {
@@ -331,12 +435,17 @@ function deleteTimeSlot(slotId) {
     showToast('최소 1개 이상의 봉사 시간대가 유지되어야 합니다.');
     return;
   }
+  if (activeEditingSlotId === slotId) {
+    activeEditingSlotId = null;
+  }
   timeSlots = timeSlots.filter(s => s.id !== slotId);
   safeStorage.setItem('lib_time_slots', JSON.stringify(timeSlots));
-  renderTimeSlotsManager();
+  markTimeSlotsDirty();
+  renderTimeSlotsManager(true);
   if (typeof renderTodaySlots === 'function') renderTodaySlots();
   if (typeof renderCalendar === 'function') renderCalendar();
-  showToast('시간대가 삭제되었습니다.');
+  postSystemConfigToGas();
+  showToast(gasApiUrl ? '시간대가 삭제되어 구글 시트에 반영 요청되었습니다.' : '시간대가 삭제되었습니다.');
 }
 
 // 4. 봉사위원 명부 관리 모달
