@@ -49,27 +49,119 @@ function showToast(message) {
   }, 2500);
 }
 
-function openModal(modalId, pushHistory = true) {
-  const modal = document.getElementById(modalId);
-  if (modal) {
-    modal.classList.remove('hidden');
-    if (pushHistory) {
-      try {
-        history.pushState({ modalId: modalId, appPage: 'modal' }, document.title);
-      } catch (e) {}
-    }
+// 앱 내 모든 모달 ID 목록 (js/pwa-env.js의 popstate 제어와 공통 기준 유지)
+const GGUMBIT_MODAL_IDS = [
+  'iosInstallGuideModal', 'qrCodeModal', 'manualModal', 'resetModal',
+  'disconnectModal', 'substituteAcceptModal', 'substituteRequestModal',
+  'membersModal', 'scheduleAssignmentModal', 'adminLoginModal', 'coverModal'
+];
+
+// closeModal()이 자체 호출한 history.back()의 비동기 popstate를 1회 무시하기 위한 가드
+const CLOSE_MODAL_POPSTATE_TTL_MS = 500;
+let _suppressedCloseModalPopstateCount = 0;
+let _suppressedCloseModalPopstateTimer = null;
+
+// 프로그램적 history.back() 직후 도착할 popstate 이벤트를 1회 억제 예약 (TTL 경과 시 자동 해제)
+function _markCloseModalPopstateSuppressed() {
+  _suppressedCloseModalPopstateCount += 1;
+  if (_suppressedCloseModalPopstateTimer) {
+    clearTimeout(_suppressedCloseModalPopstateTimer);
   }
+  _suppressedCloseModalPopstateTimer = setTimeout(() => {
+    _suppressedCloseModalPopstateCount = 0;
+    _suppressedCloseModalPopstateTimer = null;
+  }, CLOSE_MODAL_POPSTATE_TTL_MS);
 }
 
+// js/pwa-env.js popstate 핸들러에서 호출: closeModal()이 유발한 이벤트면 소비 후 true 반환
+function consumeSuppressedCloseModalPopstate() {
+  if (_suppressedCloseModalPopstateCount > 0) {
+    _suppressedCloseModalPopstateCount -= 1;
+    if (_suppressedCloseModalPopstateCount === 0 && _suppressedCloseModalPopstateTimer) {
+      clearTimeout(_suppressedCloseModalPopstateTimer);
+      _suppressedCloseModalPopstateTimer = null;
+    }
+    return true;
+  }
+  return false;
+}
+
+// 지정한 모달 외에 현재 화면에 열려 있는 다른 모달 존재 여부 확인
+function _hasAnyOtherVisibleModal(excludeId) {
+  return GGUMBIT_MODAL_IDS.some(id => {
+    if (id === excludeId) return false;
+    const el = document.getElementById(id);
+    return !!(el && !el.classList.contains('hidden') && el.style.display !== 'none');
+  });
+}
+
+// 모달 열기: 동일 모달 재호출·직전 모달 비히스토리 전환 시 replaceState로 고아 항목 방지
+function openModal(modalId, pushHistory = true) {
+  const modal = document.getElementById(modalId);
+  if (!modal) return;
+
+  const wasHidden = modal.classList.contains('hidden') || modal.style.display === 'none';
+  modal.classList.remove('hidden');
+
+  if (!pushHistory) return;
+  try {
+    const curState = history.state || null;
+    const nextState = {
+      modalId: modalId,
+      appPage: 'modal',
+      tab: (typeof currentActiveTab !== 'undefined' && currentActiveTab) ? currentActiveTab : 'today'
+    };
+
+    if (!wasHidden && curState && curState.modalId === modalId) {
+      // 이미 열린 동일 모달이 다시 호출된 경우 중복 히스토리 적재 방지
+      history.replaceState(nextState, document.title);
+    } else if (
+      curState &&
+      curState.appPage === 'modal' &&
+      curState.modalId !== modalId &&
+      !_hasAnyOtherVisibleModal(modalId)
+    ) {
+      // 이전 모달을 closeModal(prevId, false)로 닫은 직후 새 모달을 연 경우 기존 modal 항목 덮어쓰기
+      history.replaceState(nextState, document.title);
+    } else {
+      history.pushState(nextState, document.title);
+    }
+  } catch (e) {}
+}
+
+// 모달 닫기: 실제 표시 중인 모달에 한해 history.back()을 호출하고 자체 popstate 1회 억제 예약
 function closeModal(modalId, updateHistory = true) {
   const modal = document.getElementById(modalId);
+  const wasVisible = !!(modal && !modal.classList.contains('hidden') && modal.style.display !== 'none');
+
   if (modal) {
     modal.classList.add('hidden');
-    if (updateHistory && history.state && history.state.modalId === modalId) {
-      try { history.back(); } catch (e) {}
+    if (updateHistory && wasVisible) {
+      let matchesHistory = false;
+      try {
+        matchesHistory = !!(history.state && history.state.modalId === modalId);
+      } catch (e) {
+        matchesHistory = false;
+      }
+
+      if (matchesHistory) {
+        _markCloseModalPopstateSuppressed();
+        try {
+          history.back();
+        } catch (e) {
+          // history.back() 실행 자체가 실패한 경우 예약한 억제 플래그를 즉시 되돌림
+          consumeSuppressedCloseModalPopstate();
+        }
+      }
     }
   }
-  if (modalId === 'adminLoginModal' && !isAdminLoggedIn && currentActiveTab === 'admin') {
+
+  if (
+    modalId === 'adminLoginModal' &&
+    typeof isAdminLoggedIn !== 'undefined' && !isAdminLoggedIn &&
+    typeof currentActiveTab !== 'undefined' && currentActiveTab === 'admin' &&
+    typeof showTab === 'function'
+  ) {
     showTab('today', false);
   }
 }
