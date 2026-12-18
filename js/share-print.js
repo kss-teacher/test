@@ -1,6 +1,7 @@
 // =============================================================
 // [배포 센터 공유, QR코드 출력 및 일일 활동일지 인쇄 모듈]
-// 의존성: QRCode.js, js/state-utils.js, js/sos-engine.js(선택)
+// 의존성: QRCode.js, js/state-utils.js, js/sos-engine.js(선택),
+//         js/views-today.js(_resolveSlotAttendance, _isSubRequestOpenRec - 런타임 선택)
 // =============================================================
 
 // 인쇄용 HTML 이스케이프 헬퍼 (state-utils.js 전역 escapeHtml 우선 사용)
@@ -187,125 +188,187 @@ function printQrFlyer() {
   }
 }
 
-// 5. 일일 봉사 활동일지 인쇄 (화면 출석 판별 로직과 100% 통일)
+// 인쇄용 슬롯 출석 조회 (js/views-today.js 공통 헬퍼 재사용 + 미로드 시 동일 규칙 폴백)
+function _resolvePrintSlotAttendance(slotKey, dateStr, timeNorm, workerName, safeAttendance) {
+  if (typeof _resolveSlotAttendance === 'function') {
+    return _resolveSlotAttendance(slotKey, dateStr, timeNorm, workerName);
+  }
+  if (!safeAttendance || typeof safeAttendance !== 'object') return null;
+  const slotAtt = safeAttendance[slotKey];
+  if (slotAtt && (!slotAtt.name || slotAtt.name === workerName)) {
+    return slotAtt;
+  }
+  const fallbackKey = (workerName && workerName !== '공석')
+    ? `${dateStr}_${timeNorm}_${workerName}`
+    : '';
+  if (!fallbackKey) return null;
+  const fbAtt = safeAttendance[fallbackKey];
+  if (
+    fbAtt &&
+    (!fbAtt.slotKey || fbAtt.slotKey === slotKey) &&
+    (!fbAtt.name || fbAtt.name === workerName)
+  ) {
+    return fbAtt;
+  }
+  return null;
+}
+
+// 인쇄용 미확정 개인 대타 요청 판별 (js/views-today.js 공통 헬퍼 재사용 + 동일 규칙 폴백)
+function _isPrintSubRequestOpen(rec) {
+  if (typeof _isSubRequestOpenRec === 'function') {
+    return _isSubRequestOpenRec(rec);
+  }
+  if (!rec || typeof rec !== 'object' || rec.status === 'SOS_OPEN') return false;
+  if (String(rec.substitute || '').trim()) return false;
+  if (typeof isOpenRequestRec === 'function') return isOpenRequestRec(rec);
+  return rec.status === 'REQUESTED';
+}
+
+// 5. 일일 봉사 활동일지 인쇄 (v2.0 화면 출석·SOS·대타 판별 로직과 100% 통일)
 function printDailyLog() {
   const printDiv = document.getElementById('printArea');
   if (!printDiv) return;
 
-  const dateStr = currentDateStr || (typeof getKoreaTodayStr === 'function' ? getKoreaTodayStr() : formatDate(new Date()));
-  const curDate = parseDate(dateStr);
-  const dayNames = ['일요일', '월요일', '화요일', '수요일', '목요일', '금요일', '토요일'];
-  const dayName = dayNames[curDate.getDay()];
-  const dayShort = dayName.slice(0, 1);
-  const status = checkDayStatusClient(curDate, dateStr);
+  try {
+    const todayFallback = (typeof getKoreaTodayStr === 'function') ? getKoreaTodayStr() : formatDate(new Date());
+    let dateStr = (currentDateStr && /^\d{4}-\d{2}-\d{2}$/.test(currentDateStr))
+      ? currentDateStr
+      : todayFallback;
+    let curDate = parseDate(dateStr);
+    // 존재하지 않는 날짜(예: 2026-02-31) 방어
+    if (isNaN(curDate.getTime()) || formatDate(curDate) !== dateStr) {
+      dateStr = todayFallback;
+      curDate = parseDate(dateStr);
+    }
 
-  const safeOrg = _escapeForPrint(orgName || '꿈빛도서관');
-  const safeDate = _escapeForPrint(dateStr);
-  const safeDay = _escapeForPrint(dayName);
+    const dayNames = ['일요일', '월요일', '화요일', '수요일', '목요일', '금요일', '토요일'];
+    const dayName = dayNames[curDate.getDay()];
+    const dayShort = dayName.slice(0, 1);
+    const status = checkDayStatusClient(curDate, dateStr);
 
-  if (status && status.isClosed) {
+    const safeOrg = _escapeForPrint(orgName || '꿈빛도서관');
+    const safeDate = _escapeForPrint(dateStr);
+    const safeDay = _escapeForPrint(dayName);
+
+    if (status && status.isClosed) {
+      printDiv.innerHTML = `
+        <div style="font-family: sans-serif; padding: 20px;">
+          <div style="text-align: center; border-bottom: 2px solid #0f172a; padding-bottom: 12px; margin-bottom: 16px;">
+            <h1 style="font-size: 22px; margin: 0 0 6px 0; font-weight: 800;">[${safeOrg}] 도서관 자원봉사 일일 활동일지</h1>
+            <p style="font-size: 13px; color: #475569; margin: 0;">일자: ${safeDate} (${safeDay}) · 휴관일</p>
+          </div>
+          <div style="border: 1px solid #cbd5e1; border-radius: 8px; padding: 28px; text-align: center; font-size: 14px; color: #475569;">
+            <b>${_escapeForPrint(status.title)}</b>로 인해 봉사 일정이 없습니다.
+          </div>
+          <p style="text-align: right; font-size: 10px; color: #94a3b8; margin-top: 24px;">꿈빛 (Ggumbit) v1.19 · Author Sung soo Kim</p>
+        </div>
+      `;
+      try {
+        window.print();
+      } catch (e) {
+        showToast('⚠️ 인쇄 창을 열 수 없습니다.');
+      }
+      return;
+    }
+
+    const weekCycle = calculateContinuousWeekCycle(curDate, cycleBaseDate, cycleBaseWeek, cycleType);
+    const cap = Math.max(1, parseInt(slotCapacity, 10) || 2);
+    const safeOverrides = (typeof getMergedOverrides === 'function')
+      ? getMergedOverrides(false)
+      : ((typeof overrideLog === 'object' && overrideLog) ? overrideLog : {});
+    const safeAttendance = (typeof attendanceLog === 'object' && attendanceLog) ? attendanceLog : {};
+    const slots = Array.isArray(timeSlots) ? timeSlots : [];
+    const rosters = Array.isArray(rosterData) ? rosterData : [];
+
+    let rowsHtml = '';
+    slots.forEach(slot => {
+      if (!slot) return;
+      const sNorm = normalizeTimeStr(slot.startTime);
+      const rMatch = rosters.find(
+        r => r &&
+          Number(r.week) === Number(weekCycle) &&
+          String(r.day || '').trim().startsWith(dayShort) &&
+          normalizeTimeStr(r.time) === sNorm
+      );
+
+      const names = [];
+      for (let r = 1; r <= cap; r++) {
+        const k = `${dateStr}_${sNorm}_${r}`;
+        const rec = safeOverrides[k];
+        const rawOrig = rMatch ? (rMatch[`name${r}`] || (r === 1 ? rMatch.name1 : (r === 2 ? rMatch.name2 : ''))) : '';
+        const orig = String(rawOrig || '').trim() || '공석';
+
+        const isSos = !!(rec && rec.status === 'SOS_OPEN');
+        const isReq = _isPrintSubRequestOpen(rec);
+        const isAcc = !!(rec && rec.status === 'ACCEPTED');
+        const rawEffName = isSos
+          ? '공석'
+          : (isAcc ? (rec.substitute || '공석') : (isReq ? (rec.requester || orig) : orig));
+        const effName = String(rawEffName || '').trim() || '공석';
+
+        // SOS_OPEN·공석 슬롯은 출석(O) 상속 방지, 일반/대타 슬롯은 이름·슬롯키 일치 출석만 인정
+        const attRec = (!isSos && effName !== '공석')
+          ? _resolvePrintSlotAttendance(k, dateStr, sNorm, effName, safeAttendance)
+          : null;
+        const att = (attRec && attRec.status === 'O') ? 'O' : 'X';
+
+        let label = _escapeForPrint(effName);
+        if (isSos) label += ' (긴급구인)';
+        else if (isAcc) label += (effName === '공석' ? ' (공석 처리)' : ' (대타)');
+        else if (isReq) label += ' (대타요청)';
+
+        names.push((isSos || effName === '공석') ? label : `${label} [${att}]`);
+      }
+
+      rowsHtml += `
+        <tr style="border-bottom: 1px solid #cbd5e1;">
+          <td style="padding: 10px; border-right: 1px solid #cbd5e1; font-weight: bold; text-align: center;">${_escapeForPrint(slot.name)}</td>
+          <td style="padding: 10px; border-right: 1px solid #cbd5e1; text-align: center;">${_escapeForPrint(slot.startTime)} ~ ${_escapeForPrint(slot.endTime)}</td>
+          <td style="padding: 10px; font-weight: bold;">${names.join('  /  ')}</td>
+        </tr>
+      `;
+    });
+
+    if (!rowsHtml) {
+      rowsHtml = `
+        <tr>
+          <td colspan="3" style="padding: 16px; text-align: center; color: #64748b;">등록된 봉사 시간대가 없습니다.</td>
+        </tr>
+      `;
+    }
+
     printDiv.innerHTML = `
       <div style="font-family: sans-serif; padding: 20px;">
         <div style="text-align: center; border-bottom: 2px solid #0f172a; padding-bottom: 12px; margin-bottom: 16px;">
           <h1 style="font-size: 22px; margin: 0 0 6px 0; font-weight: 800;">[${safeOrg}] 도서관 자원봉사 일일 활동일지</h1>
-          <p style="font-size: 13px; color: #475569; margin: 0;">일자: ${safeDate} (${safeDay}) · 휴관일</p>
+          <p style="font-size: 13px; color: #475569; margin: 0;">일자: ${safeDate} (${safeDay}) · 순번: ${weekCycle}주차 활동일</p>
         </div>
-        <div style="border: 1px solid #cbd5e1; border-radius: 8px; padding: 28px; text-align: center; font-size: 14px; color: #475569;">
-          <b>${_escapeForPrint(status.title)}</b>로 인해 봉사 일정이 없습니다.
+        <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left; border: 1px solid #cbd5e1;">
+          <thead>
+            <tr style="background: #f1f5f9; border-bottom: 1px solid #cbd5e1;">
+              <th style="padding: 8px; width: 120px; text-align: center; border-right: 1px solid #cbd5e1;">봉사 시간대</th>
+              <th style="padding: 8px; width: 140px; text-align: center; border-right: 1px solid #cbd5e1;">활동 시간</th>
+              <th style="padding: 8px;">봉사위원 명단 및 출석 현황</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+        <div style="margin-top: 30px; display: flex; justify-content: flex-end;">
+          <div style="border: 1px solid #cbd5e1; padding: 12px 24px; text-align: center; font-size: 12px; border-radius: 8px;">
+            <span>사서교사 확인: __________________ (서명)</span>
+          </div>
         </div>
         <p style="text-align: right; font-size: 10px; color: #94a3b8; margin-top: 24px;">꿈빛 (Ggumbit) v1.19 · Author Sung soo Kim</p>
       </div>
     `;
+
     try {
       window.print();
     } catch (e) {
       showToast('⚠️ 인쇄 창을 열 수 없습니다.');
     }
-    return;
-  }
-
-  const weekCycle = calculateContinuousWeekCycle(curDate, cycleBaseDate, cycleBaseWeek, cycleType);
-  const cap = Math.max(1, parseInt(slotCapacity, 10) || 2);
-  const safeOverrides = (typeof getMergedOverrides === 'function')
-    ? getMergedOverrides(false)
-    : ((typeof overrideLog === 'object' && overrideLog) ? overrideLog : {});
-  const safeAttendance = (typeof attendanceLog === 'object' && attendanceLog) ? attendanceLog : {};
-  const slots = Array.isArray(timeSlots) ? timeSlots : [];
-  const rosters = Array.isArray(rosterData) ? rosterData : [];
-
-  let rowsHtml = '';
-  slots.forEach(slot => {
-    const sNorm = normalizeTimeStr(slot.startTime);
-    const rMatch = rosters.find(r => r && r.week === weekCycle && String(r.day || '').startsWith(dayShort) && normalizeTimeStr(r.time) === sNorm);
-
-    const names = [];
-    for (let r = 1; r <= cap; r++) {
-      const k = `${dateStr}_${sNorm}_${r}`;
-      const rec = safeOverrides[k];
-      const orig = (rMatch ? (rMatch[`name${r}`] || (r === 1 ? rMatch.name1 : (r === 2 ? rMatch.name2 : ''))) : '') || '공석';
-
-      const isSos = !!(rec && rec.status === 'SOS_OPEN');
-      const isReq = !!(rec && rec.status === 'REQUESTED');
-      const isAcc = !!(rec && rec.status === 'ACCEPTED');
-      const effName = (isAcc ? (rec.substitute || '공석') : (isReq ? (rec.requester || orig) : orig)) || '공석';
-
-      const fallbackKey = (effName && effName !== '공석') ? `${dateStr}_${sNorm}_${effName}` : '';
-      const attRec = safeAttendance[k] || (fallbackKey ? safeAttendance[fallbackKey] : null);
-      const att = (attRec && attRec.status === 'O') ? 'O' : 'X';
-
-      let label = _escapeForPrint(effName);
-      if (isAcc && effName !== '공석') label += ' (대타)';
-      else if (isSos) label += ' (긴급구인)';
-      else if (isReq) label += ' (대타요청)';
-
-      names.push(effName === '공석' && att !== 'O' ? label : `${label} [${att}]`);
-    }
-
-    rowsHtml += `
-      <tr style="border-bottom: 1px solid #cbd5e1;">
-        <td style="padding: 10px; border-right: 1px solid #cbd5e1; font-weight: bold; text-align: center;">${_escapeForPrint(slot.name)}</td>
-        <td style="padding: 10px; border-right: 1px solid #cbd5e1; text-align: center;">${_escapeForPrint(slot.startTime)} ~ ${_escapeForPrint(slot.endTime)}</td>
-        <td style="padding: 10px; font-weight: bold;">${names.join('  /  ')}</td>
-      </tr>
-    `;
-  });
-
-  if (!rowsHtml) {
-    rowsHtml = `
-      <tr>
-        <td colspan="3" style="padding: 16px; text-align: center; color: #64748b;">등록된 봉사 시간대가 없습니다.</td>
-      </tr>
-    `;
-  }
-
-  printDiv.innerHTML = `
-    <div style="font-family: sans-serif; padding: 20px;">
-      <div style="text-align: center; border-bottom: 2px solid #0f172a; padding-bottom: 12px; margin-bottom: 16px;">
-        <h1 style="font-size: 22px; margin: 0 0 6px 0; font-weight: 800;">[${safeOrg}] 도서관 자원봉사 일일 활동일지</h1>
-        <p style="font-size: 13px; color: #475569; margin: 0;">일자: ${safeDate} (${safeDay}) · 순번: ${weekCycle}주차 활동일</p>
-      </div>
-      <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left; border: 1px solid #cbd5e1;">
-        <thead>
-          <tr style="background: #f1f5f9; border-bottom: 1px solid #cbd5e1;">
-            <th style="padding: 8px; width: 120px; text-align: center; border-right: 1px solid #cbd5e1;">봉사 시간대</th>
-            <th style="padding: 8px; width: 140px; text-align: center; border-right: 1px solid #cbd5e1;">활동 시간</th>
-            <th style="padding: 8px;">봉사위원 명단 및 출석 현황</th>
-          </tr>
-        </thead>
-        <tbody>${rowsHtml}</tbody>
-      </table>
-      <div style="margin-top: 30px; display: flex; justify-content: flex-end;">
-        <div style="border: 1px solid #cbd5e1; padding: 12px 24px; text-align: center; font-size: 12px; border-radius: 8px;">
-          <span>사서교사 확인: __________________ (서명)</span>
-        </div>
-      </div>
-      <p style="text-align: right; font-size: 10px; color: #94a3b8; margin-top: 24px;">꿈빛 (Ggumbit) v1.19 · Author Sung soo Kim</p>
-    </div>
-  `;
-
-  try {
-    window.print();
-  } catch (e) {
-    showToast('⚠️ 인쇄 창을 열 수 없습니다.');
+  } catch (err) {
+    console.error('printDailyLog error:', err);
+    showToast('⚠️ 일일 활동일지를 생성하는 중 오류가 발생했습니다.');
   }
 }
