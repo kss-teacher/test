@@ -1,7 +1,22 @@
 // =============================================================
 // [긴급 구인(SOS), 대타 요청/수락, 보호 큐 및 Fetch 인터셉터 엔진 v2.0]
-// 의존성: js/state-utils.js(escapeHtml 등),
-//         js/api-gas.js(postGasJson, hasValidAdminToken, fetchGasData 등)
+// 2단계 전체 수정본 (생략 없음 · final_critical_audit.md 2번 반영)
+// 의존성: js/state-utils.js(safeStorage, escapeHtml, getKoreaTodayStr, showToast, openModal, closeModal),
+//         js/pwa-env.js(normalizeGasUrlKey),
+//         js/api-gas-core.js(postGasJson, hasValidAdminToken, applySubstituteViaGas),
+//         js/api-gas-sync.js(fetchGasData),
+//         js/views-today.js(_escJsAttr, renderTodaySlots - 런타임 호출),
+//         js/views-calendar.js(renderCalendar - 런타임 호출)
+//
+// [2단계 반영 사항]
+// 1. ②번 해결: requestSlotSOS() 실행 시 기존 출석(O) 기록을 resetAttendanceForSlot()로
+//    로컬·서버 모두 초기화하여 신규 긴급지원자 출석 CONFLICT 영구 차단 해소
+// 2. 지난 날짜 방어: _isPastSlotDate() 추가로 지난 날짜의 SOS/대타 요청이 상단 배너에
+//    남거나 비관리자 지원·요청·수락이 실행되는 현상 차단
+// 3. 레거시 빈 이름 방어: resetAttendanceForSlot()에서 출석 이름이 비었거나 '공석'이면
+//    서버 INVALID_INPUT 전송 생략 (로컬 정리 및 대기 큐 삭제는 정상 수행)
+// 4. 권한·경합 보강: 관리자 등록 SOS_OPEN에서 일반 위원이 본인 이름을 이유로 취소 버튼을
+//    보는 문제 차단, 롤백 시 후속 변경(ts 불일치) 덮어쓰기 방지, resetRec ts 기록 정합성 확보
 // =============================================================
 
 let isSosApplying = false;
@@ -22,6 +37,7 @@ window._pendingOverridesInFlight = window._pendingOverridesInFlight || {};
 // 1. 공통 헬퍼 및 로컬 보호 큐 유틸리티
 // -------------------------------------------------------------
 const checkIsAdmin = () => typeof isAdminLoggedIn !== 'undefined' && !!isAdminLoggedIn;
+
 const getSafeItem = k => {
   try {
     return (typeof safeStorage !== 'undefined' && safeStorage ? safeStorage.getItem(k) : localStorage.getItem(k)) || '';
@@ -29,16 +45,18 @@ const getSafeItem = k => {
     return '';
   }
 };
+
 const setSafeItem = (k, v) => {
   try {
     (typeof safeStorage !== 'undefined' && safeStorage ? safeStorage : localStorage).setItem(k, v);
   } catch (e) {}
 };
+
 const getCurrentVolunteerName = () => String(
   getSafeItem('lib_my_name') || (typeof myVolunteerName !== 'undefined' ? myVolunteerName : '') || ''
 ).trim();
 
-// escapeHtml()은 js/state-utils.js 전역 헬퍼를 공통 사용 (중복 선언 제거)
+// escapeHtml()은 js/state-utils.js 전역 헬퍼를 공통 사용 (중복 선언 금지)
 function _escSosAttr(val) {
   if (typeof _escJsAttr === 'function') return _escJsAttr(val);
   const jsEscaped = String(val == null ? '' : val)
@@ -46,6 +64,36 @@ function _escSosAttr(val) {
     .replace(/'/g, "\\'")
     .replace(/\r?\n/g, ' ');
   return escapeHtml(jsEscaped);
+}
+
+// 한국 표준시(KST) 오늘 날짜 문자열 반환 (YYYY-MM-DD)
+function _getTodayKstStr() {
+  if (typeof getKoreaTodayStr === 'function') {
+    const kst = String(getKoreaTodayStr() || '').trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(kst)) return kst;
+  }
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+// 슬롯 키(YYYY-MM-DD_HH:mm_역할)에서 날짜 추출
+function _extractSlotDateStr(slotKey) {
+  const first = String(slotKey || '').split('_')[0] || '';
+  return /^\d{4}-\d{2}-\d{2}$/.test(first) ? first : '';
+}
+
+// 지난 날짜 슬롯 여부 판별 (과거 날짜 배너 노출 및 지원/대타 요청 차단)
+function _isPastSlotDate(slotKey) {
+  const slotDate = _extractSlotDateStr(slotKey);
+  if (!slotDate) return false;
+  return slotDate < _getTodayKstStr();
+}
+
+// 동일 밀리초 연속 클릭 시 ts 충돌 방지를 위한 단조 증가 타임스탬프 생성
+function _nextPendingOverrideTs(pendingMap, slotKey) {
+  const now = Date.now();
+  const prevTs = (pendingMap && pendingMap[slotKey]) ? Number(pendingMap[slotKey].ts || 0) : 0;
+  return (prevTs > 0 && now <= prevTs) ? (prevTs + 1) : now;
 }
 
 // URL 비교용 정규화 (쿼리/해시/끝 슬래시 제거)
@@ -81,11 +129,12 @@ function _isUnknownPostAction(res) {
     res &&
     !res.ok &&
     res.data &&
-    String(res.data.message || '').indexOf('Unknown POST action') !== -1
+    (res.data.code === 'UNKNOWN_ACTION' ||
+      String(res.data.message || '').indexOf('Unknown POST action') !== -1)
   );
 }
 
-// js/api-gas.js의 중앙 JSON POST 레이어 호출 래퍼
+// js/api-gas-core.js의 중앙 JSON POST 레이어 호출 래퍼
 function _postGasJsonSafe(payload, options = {}) {
   if (typeof postGasJson === 'function') {
     return postGasJson(payload, options);
@@ -121,12 +170,14 @@ function savePendingOverrides(map) {
 }
 
 function _deletePendingIfMatchingTs(slotKey, sentTs) {
-  if (!slotKey) return;
+  if (!slotKey) return false;
   const latest = getPendingOverrides();
   if (latest[slotKey] && (sentTs == null || Number(latest[slotKey].ts || 0) === Number(sentTs))) {
     delete latest[slotKey];
     savePendingOverrides(latest);
+    return true;
   }
+  return false;
 }
 
 function getCachedOverrides() {
@@ -164,9 +215,16 @@ function setLocalRec(k, rec) {
   }
 }
 
-// 서버 영구 거부 시 낙관적 변경 이전 상태로 안전 롤백
+// 서버 영구 거부 시 낙관적 변경 이전 상태로 안전 롤백 (후속 최신 변경이 있으면 덮어쓰기 차단)
 function _restorePreviousLocalRec(slotKey, prevRec, sentTs) {
-  _deletePendingIfMatchingTs(slotKey, sentTs);
+  const latest = getPendingOverrides();
+  if (latest[slotKey] && sentTs != null && Number(latest[slotKey].ts || 0) !== Number(sentTs)) {
+    return;
+  }
+  if (latest[slotKey]) {
+    delete latest[slotKey];
+    savePendingOverrides(latest);
+  }
   if (prevRec) {
     setLocalRec(slotKey, prevRec);
     if (prevRec.substitute) window._knownSubstitutes[slotKey] = prevRec.substitute;
@@ -261,7 +319,7 @@ if (!window._ggumbitFetchHooked) {
           );
 
           return _rawFetch(bustedUrl, Object.assign({}, init || {}, { cache: 'no-store' })).then(res => {
-            // api-gas.js의 applyServerSystemData()가 처리하는 getSystemData 요청은 중복 파싱/렌더 생략
+            // api-gas-sync.js의 applyServerSystemData()가 처리하는 getSystemData 요청은 중복 파싱/렌더 생략
             if (isManagedSystemData) return res;
 
             try {
@@ -296,7 +354,7 @@ if (!window._ggumbitFetchHooked) {
             const sub = String(dObj.substitute || dObj.sub || '').trim();
             const prevSub = window._knownSubstitutes[k] || '';
             const pending = getPendingOverrides();
-            const now = Date.now();
+            const now = _nextPendingOverrideTs(pending, k);
 
             if (['deleteOverride', 'removeOverride', 'cancelSub', 'cancelSubstitute'].includes(act) || (!st && act === 'setOverride') || stUp === 'RESET' || stUp === 'CANCELLED') {
               purgeOverrideFromLocalCache(k);
@@ -695,7 +753,7 @@ function syncPendingOverridesWithServer(isConfirmedFromServer = false) {
           renderSosFloatingBanner();
           refreshAllVolunteerViews();
         }
-      }).finally(() => {
+      }).catch(() => {}).finally(() => {
         delete window._pendingOverridesInFlight[k];
       });
     });
@@ -727,13 +785,17 @@ function renderEmptySlotAction(slotKey) {
   if (!_isValidSlotKey(slotKey)) return '';
   const rec = getMergedOverrides(false)[slotKey];
   const isSosOpen = !!(rec && rec.status === 'SOS_OPEN');
+  const isPast = _isPastSlotDate(slotKey);
   const skAttr = _escSosAttr(slotKey);
+
   if (checkIsAdmin()) {
     return isSosOpen
       ? `<button type="button" onclick="cancelSlotSOS('${skAttr}')" class="ml-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-rose-100 hover:bg-rose-200 text-rose-700 border border-rose-300 transition-all">⏳ 구인중 (취소)</button>`
       : `<button type="button" onclick="requestSlotSOS('${skAttr}', '공석')" class="ml-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 transition-all">🚨 구인요청</button>`;
   }
-  return isSosOpen
+
+  // 지난 날짜의 긴급 구인에는 비관리자 긴급지원 버튼 미노출
+  return (isSosOpen && !isPast)
     ? `<button type="button" onclick="applySlotSOS('${skAttr}')" class="ml-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-xs transition-all">✋ 긴급지원</button>`
     : '';
 }
@@ -745,14 +807,17 @@ function renderSosFloatingBanner() {
   applyMergedStateToOverrideLog(merged);
 
   const myName = getCurrentVolunteerName();
-  const openKeys = Object.keys(merged).filter(k => isOpenRequestRec(merged[k])).sort((a, b) => {
-    if (!checkIsAdmin() && myName) {
-      const aMine = String(merged[a].requester || '').trim() === myName ? 1 : 0;
-      const bMine = String(merged[b].requester || '').trim() === myName ? 1 : 0;
-      if (aMine !== bMine) return aMine - bMine;
-    }
-    return a.localeCompare(b);
-  });
+  // 지난 날짜의 미해결 요청은 상단 플로팅 배너에서 제외 (당일 현황 해당 일자에서 직접 확인 가능)
+  const openKeys = Object.keys(merged)
+    .filter(k => isOpenRequestRec(merged[k]) && !_isPastSlotDate(k))
+    .sort((a, b) => {
+      if (!checkIsAdmin() && myName) {
+        const aMine = String(merged[a].requester || '').trim() === myName ? 1 : 0;
+        const bMine = String(merged[b].requester || '').trim() === myName ? 1 : 0;
+        if (aMine !== bMine) return aMine - bMine;
+      }
+      return a.localeCompare(b);
+    });
 
   if (!openKeys.length) {
     if (bannerEl.dataset.renderedSig) {
@@ -774,7 +839,10 @@ function renderSosFloatingBanner() {
   const subText = isPersonal
     ? `${label} (${escapeHtml(rec.requester || '봉사위원')}님${rec.reason ? ' · ' + escapeHtml(rec.reason) : ''})`
     : `${label} 공석 발생`;
-  const actionBtn = (checkIsAdmin() || isMine)
+
+  // 관리자 또는 개인 대타 요청 본인만 취소 버튼 노출 (관리자 SOS_OPEN은 일반 위원이 취소 불가)
+  const canCancel = checkIsAdmin() || (isPersonal && isMine);
+  const actionBtn = canCancel
     ? `<button type="button" onclick="cancelSlotSOS('${skAttr}')" class="shrink-0 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 transition-all">${isPersonal ? '요청취소' : '구인취소'}</button>`
     : `<button type="button" onclick="applySlotSOS('${skAttr}')" class="shrink-0 px-3 py-1.5 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-xs transition-all">✋ 지원하기</button>`;
 
@@ -787,17 +855,29 @@ function renderSosFloatingBanner() {
   }
 }
 
+// 긴급 구인 전환 (②번 수정: 기존 근무자 출석(O) 기록을 로컬·서버에서 함께 초기화)
 function requestSlotSOS(slotKey, origWorker) {
   if (!checkIsAdmin() || !_isValidSlotKey(slotKey)) return;
   const cur = getMergedOverrides(false)[slotKey] || null;
   const prevRec = cur ? Object.assign({}, cur) : null;
+  const prevEffName = (cur && cur.status === 'ACCEPTED' && cur.substitute)
+    ? cur.substitute
+    : ((cur && cur.requester) || origWorker || '');
+  const attRec = (typeof attendanceLog === 'object' && attendanceLog) ? attendanceLog[slotKey] : null;
+  const attName = (attRec && attRec.status === 'O') ? String(attRec.name || '').trim() : '';
+
+  // 이미 출석(O)된 슬롯을 긴급 구인으로 바꿀 때 서버 출석 기록도 X로 초기화해 신규 지원자 CONFLICT 차단
+  if (attName || (prevEffName && prevEffName !== '공석') || (attRec && attRec.status === 'O')) {
+    resetAttendanceForSlot(slotKey, attName || prevEffName);
+  }
+
   const req = (cur && cur.requester && cur.requester !== '공석') ? cur.requester : (origWorker || '공석');
   const prevSub = (cur && cur.substitute && cur.substitute !== '공석') ? cur.substitute : (window._knownSubstitutes[slotKey] || '');
-  const now = Date.now();
+  const pending = getPendingOverrides();
+  const now = _nextPendingOverrideTs(pending, slotKey);
   const sosRec = { status: 'SOS_OPEN', requester: req, substitute: '', reason: '긴급 구인' };
 
   setLocalRec(slotKey, sosRec);
-  const pending = getPendingOverrides();
   pending[slotKey] = {
     action: 'requestSOS',
     origWorker: req,
@@ -843,19 +923,21 @@ function cancelSlotSOS(slotKey) {
   const cur = getMergedOverrides(false)[slotKey] || null;
   const myName = getCurrentVolunteerName();
   const isAdmin = checkIsAdmin();
+  const isPersonal = !!(cur && String(cur.status || '').trim().toUpperCase() !== 'SOS_OPEN');
   const isMine = !!(myName && cur && String(cur.requester || '').trim() === myName);
-  if (!isAdmin && !isMine) return;
+
+  // 일반 위원은 본인이 등록한 개인 대타 요청만 취소 가능 (관리자 SOS_OPEN 취소 차단)
+  if (!isAdmin && (!isPersonal || !isMine)) return;
 
   const prevRec = cur ? Object.assign({}, cur) : null;
-  const isPersonal = !!(cur && String(cur.status || '').trim().toUpperCase() !== 'SOS_OPEN');
   const prevSub = window._knownSubstitutes[slotKey] || '';
-  const now = Date.now();
+  const pending = getPendingOverrides();
+  const now = _nextPendingOverrideTs(pending, slotKey);
 
   setLocalRec(slotKey, null);
   delete window._knownSubstitutes[slotKey];
   purgeOverrideFromLocalCache(slotKey);
 
-  const pending = getPendingOverrides();
   pending[slotKey] = {
     action: isPersonal ? 'resetSlot' : 'cancelSOS',
     isPersonal,
@@ -907,6 +989,12 @@ async function applySlotSOS(slotKey) {
     return;
   }
   if (!_isValidSlotKey(slotKey) || isSosApplying) return;
+  if (_isPastSlotDate(slotKey)) {
+    showToast('⚠️ 지난 날짜의 일정에는 지원할 수 없습니다.');
+    renderSosFloatingBanner();
+    refreshAllVolunteerViews();
+    return;
+  }
   isSosApplying = true;
 
   const reqGasUrl = _getActiveGasUrl();
@@ -977,7 +1065,7 @@ async function applySlotSOS(slotKey) {
       pending[slotKey] = {
         action: 'confirmedLocalOnly',
         record: serverRec,
-        ts: Date.now(),
+        ts: _nextPendingOverrideTs(pending, slotKey),
         noRetry: true
       };
       savePendingOverrides(pending);
@@ -1031,6 +1119,14 @@ async function applySlotSOS(slotKey) {
 // 5. 개인 대타 요청/수락 및 관리자 직권 교체·공석 전환·원복
 // -------------------------------------------------------------
 function openSubReqModal(slotKey, origName) {
+  if (!_isValidSlotKey(slotKey)) {
+    showToast('⚠️ 올바르지 않은 봉사 슬롯입니다.');
+    return;
+  }
+  if (_isPastSlotDate(slotKey)) {
+    showToast('⚠️ 지난 날짜의 일정에는 대타를 요청할 수 없습니다.');
+    return;
+  }
   subReqTargetKey = slotKey;
   subReqTargetOrig = origName;
   const inEl = document.getElementById('subReqReasonInput');
@@ -1050,6 +1146,11 @@ function submitSubstituteRequest() {
     showToast('⚠️ 올바르지 않은 봉사 슬롯입니다.');
     return;
   }
+  if (_isPastSlotDate(subReqTargetKey)) {
+    showToast('⚠️ 지난 날짜의 일정에는 대타를 요청할 수 없습니다.');
+    closeModal('substituteRequestModal');
+    return;
+  }
 
   const targetKey = subReqTargetKey;
   const myName = getCurrentVolunteerName() || subReqTargetOrig;
@@ -1061,10 +1162,10 @@ function submitSubstituteRequest() {
     substitute: '',
     reason
   };
-  const now = Date.now();
+  const pending = getPendingOverrides();
+  const now = _nextPendingOverrideTs(pending, targetKey);
 
   setLocalRec(targetKey, pendingRec);
-  const pending = getPendingOverrides();
   pending[targetKey] = {
     action: 'requestPending',
     record: pendingRec,
@@ -1121,6 +1222,14 @@ function openSubAcceptModal(slotKey, origName) {
     openModal('coverModal');
     return;
   }
+  if (!_isValidSlotKey(slotKey)) {
+    showToast('⚠️ 올바르지 않은 봉사 슬롯입니다.');
+    return;
+  }
+  if (_isPastSlotDate(slotKey)) {
+    showToast('⚠️ 지난 날짜의 일정에는 지원할 수 없습니다.');
+    return;
+  }
 
   subAcceptTargetKey = slotKey;
   const myText = document.getElementById('subAcceptMyNameText');
@@ -1134,6 +1243,12 @@ async function confirmSubstituteAccept() {
   const myName = getCurrentVolunteerName();
   const targetKey = subAcceptTargetKey;
   if (!targetKey || !myName || isSosApplying) return;
+
+  if (_isPastSlotDate(targetKey)) {
+    showToast('⚠️ 지난 날짜의 일정에는 지원할 수 없습니다.');
+    closeModal('substituteAcceptModal');
+    return;
+  }
 
   const existing = getMergedOverrides(false)[targetKey] || {};
   if (existing.requester && String(existing.requester).trim() === myName) {
@@ -1163,7 +1278,7 @@ async function confirmSubstituteAccept() {
   await applySlotSOS(targetKey);
 }
 
-// 근무자 교체/공석 전환/원복 시 이전 출석(O) 기록 초기화 및 서버 인증 동기화
+// 근무자 교체/긴급구인/공석 전환/원복 시 이전 출석(O) 기록 초기화 및 서버 인증 동기화
 function resetAttendanceForSlot(slotKey, prevWorkerName) {
   if (!slotKey || typeof attendanceLog !== 'object' || attendanceLog === null) return;
   const parts = String(slotKey).split('_');
@@ -1172,19 +1287,14 @@ function resetAttendanceForSlot(slotKey, prevWorkerName) {
   const rolePart = parts[2] || '1';
 
   const prevSlotAtt = attendanceLog[slotKey];
-  const targetName = (prevSlotAtt && prevSlotAtt.name) || prevWorkerName || '';
-  const fbKey = (datePart && timePart && targetName && targetName !== '공석')
-    ? `${datePart}_${timePart}_${targetName}`
-    : '';
-  const prevFbAtt = fbKey ? attendanceLog[fbKey] : null;
-  const fbMatchesSlot = !!(prevFbAtt && (!prevFbAtt.slotKey || prevFbAtt.slotKey === slotKey));
-
   let pendingMap = {};
+  let prevPendingRec = null;
   let hadPending = false;
   try {
     const parsed = JSON.parse(getSafeItem('lib_pending_attendance') || '{}');
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) pendingMap = parsed;
-    if (pendingMap[slotKey]) {
+    if (pendingMap[slotKey] && typeof pendingMap[slotKey] === 'object') {
+      prevPendingRec = pendingMap[slotKey];
       hadPending = true;
       delete pendingMap[slotKey];
       setSafeItem('lib_pending_attendance', JSON.stringify(pendingMap));
@@ -1193,10 +1303,32 @@ function resetAttendanceForSlot(slotKey, prevWorkerName) {
     pendingMap = {};
   }
 
-  const wasCheckedIn = !!((prevSlotAtt && prevSlotAtt.status === 'O') || (fbMatchesSlot && prevFbAtt.status === 'O') || hadPending);
+  // 레거시 빈 이름/공석 방어: 유효한 이름이 있을 때만 서버 saveAttendanceCheck 전송
+  const rawTargetName = String(
+    (prevSlotAtt && prevSlotAtt.name) ||
+    (prevPendingRec && prevPendingRec.name) ||
+    prevWorkerName ||
+    ''
+  ).trim();
+  const hasValidTargetName = !!(rawTargetName && rawTargetName !== '공석');
+  const targetName = hasValidTargetName ? rawTargetName : '';
+
+  const fbKey = (datePart && timePart && hasValidTargetName)
+    ? `${datePart}_${timePart}_${targetName}`
+    : '';
+  const prevFbAtt = fbKey ? attendanceLog[fbKey] : null;
+  const fbMatchesSlot = !!(prevFbAtt && (!prevFbAtt.slotKey || prevFbAtt.slotKey === slotKey));
+
+  const wasCheckedIn = !!(
+    (prevSlotAtt && prevSlotAtt.status === 'O') ||
+    (fbMatchesSlot && prevFbAtt.status === 'O') ||
+    hadPending
+  );
   if (!prevSlotAtt && !fbMatchesSlot && !wasCheckedIn) return;
 
-  const updatedTs = Date.now();
+  const nowMs = Date.now();
+  const prevPendingTs = prevPendingRec ? Number(prevPendingRec.ts || 0) : 0;
+  const updatedTs = (prevPendingTs > 0 && nowMs <= prevPendingTs) ? (prevPendingTs + 1) : nowMs;
   const resetRec = {
     slotKey,
     date: datePart,
@@ -1204,26 +1336,28 @@ function resetAttendanceForSlot(slotKey, prevWorkerName) {
     roleIdx: rolePart,
     name: targetName || '공석',
     status: 'X',
+    ts: updatedTs,
     updatedAtMs: updatedTs
   };
 
   if (prevSlotAtt || wasCheckedIn) {
-    attendanceLog[slotKey] = resetRec;
+    attendanceLog[slotKey] = Object.assign({}, resetRec);
   }
   if (fbMatchesSlot) {
-    attendanceLog[fbKey] = Object.assign({}, prevFbAtt, { status: 'X', updatedAtMs: updatedTs });
+    attendanceLog[fbKey] = Object.assign({}, prevFbAtt, { status: 'X', ts: updatedTs, updatedAtMs: updatedTs });
   }
   setSafeItem('lib_cache_attendance', JSON.stringify(attendanceLog));
 
   const reqGasUrl = _getActiveGasUrl();
-  if (wasCheckedIn && reqGasUrl) {
-    // 네트워크 단절 시 api-gas.js 출석 대기 큐가 재전송할 수 있도록 ts·isAdmin 포함 저장
+  // 이름이 비어 있거나 '공석'인 레거시 기록은 서버 INVALID_INPUT 회피를 위해 서버 전송 생략
+  if (wasCheckedIn && reqGasUrl && hasValidTargetName && datePart && timePart) {
+    // 네트워크 단절 시 api-gas-sync.js 출석 대기 큐가 재전송할 수 있도록 ts·isAdmin 포함 저장
     pendingMap[slotKey] = {
       slotKey,
       date: datePart,
       time: timePart,
       roleIdx: rolePart,
-      name: targetName || '공석',
+      name: targetName,
       status: 'X',
       isAdmin: true,
       ts: updatedTs,
@@ -1239,7 +1373,7 @@ function resetAttendanceForSlot(slotKey, prevWorkerName) {
         date: datePart,
         time: timePart,
         roleIdx: rolePart,
-        name: targetName || '공석',
+        name: targetName,
         status: 'X',
         _internalRetry: true
       },
@@ -1267,17 +1401,19 @@ function makeSlotVacant(slotKey, origWorker) {
   const prevEffName = (existingRec && existingRec.status === 'ACCEPTED' && existingRec.substitute)
     ? existingRec.substitute
     : ((existingRec && existingRec.requester) || origWorker || '');
+  const attRec = (typeof attendanceLog === 'object' && attendanceLog) ? attendanceLog[slotKey] : null;
+  const attName = (attRec && attRec.status === 'O') ? String(attRec.name || '').trim() : '';
   const req = (existingRec && existingRec.requester) || origWorker || '';
   const rec = { status: 'ACCEPTED', requester: req, substitute: '공석', reason: '관리자 공석 처리' };
-  const now = Date.now();
+  const pending = getPendingOverrides();
+  const now = _nextPendingOverrideTs(pending, slotKey);
 
-  if (prevEffName !== '공석' || (typeof attendanceLog === 'object' && attendanceLog && attendanceLog[slotKey] && attendanceLog[slotKey].status === 'O')) {
-    resetAttendanceForSlot(slotKey, prevEffName);
+  if (attName || prevEffName !== '공석' || (attRec && attRec.status === 'O')) {
+    resetAttendanceForSlot(slotKey, attName || prevEffName);
   }
 
   setLocalRec(slotKey, rec);
   window._knownSubstitutes[slotKey] = '공석';
-  const pending = getPendingOverrides();
   pending[slotKey] = {
     action: 'setVacant',
     requester: req,
@@ -1334,9 +1470,11 @@ function applyAdminQuickSwap(slotKey, origName) {
   const prevEffName = (existingRec && existingRec.status === 'ACCEPTED' && existingRec.substitute)
     ? existingRec.substitute
     : ((existingRec && existingRec.requester) || origName || '');
+  const attRec = (typeof attendanceLog === 'object' && attendanceLog) ? attendanceLog[slotKey] : null;
+  const attName = (attRec && attRec.status === 'O') ? String(attRec.name || '').trim() : '';
 
-  if (prevEffName !== newWorker || (typeof attendanceLog === 'object' && attendanceLog && attendanceLog[slotKey] && attendanceLog[slotKey].status === 'O' && attendanceLog[slotKey].name !== newWorker)) {
-    resetAttendanceForSlot(slotKey, prevEffName);
+  if (prevEffName !== newWorker || (attRec && attRec.status === 'O' && attName !== newWorker)) {
+    resetAttendanceForSlot(slotKey, attName || prevEffName);
   }
 
   const assignedRec = {
@@ -1345,11 +1483,11 @@ function applyAdminQuickSwap(slotKey, origName) {
     substitute: newWorker,
     reason: '사서교사 직권 교체'
   };
-  const now = Date.now();
+  const pending = getPendingOverrides();
+  const now = _nextPendingOverrideTs(pending, slotKey);
 
   setLocalRec(slotKey, assignedRec);
   window._knownSubstitutes[slotKey] = newWorker;
-  const pending = getPendingOverrides();
   pending[slotKey] = {
     action: 'setAssigned',
     record: assignedRec,
@@ -1398,7 +1536,7 @@ function resetAdminSwap(slotKey) {
       ? existingRec.substitute
       : origName;
     const attRec = (typeof attendanceLog === 'object' && attendanceLog) ? attendanceLog[slotKey] : null;
-    const attName = (attRec && attRec.status === 'O') ? (attRec.name || '') : '';
+    const attName = (attRec && attRec.status === 'O') ? String(attRec.name || '').trim() : '';
     const workerChanged = (existingRec.status === 'ACCEPTED' && prevEffName !== origName);
     const attMismatch = !!(attName && origName && attName !== origName);
     if (workerChanged || attMismatch) {
@@ -1406,12 +1544,12 @@ function resetAdminSwap(slotKey) {
     }
   }
 
-  const now = Date.now();
+  const pending = getPendingOverrides();
+  const now = _nextPendingOverrideTs(pending, slotKey);
   setLocalRec(slotKey, null);
   delete window._knownSubstitutes[slotKey];
   purgeOverrideFromLocalCache(slotKey);
 
-  const pending = getPendingOverrides();
   pending[slotKey] = {
     action: 'resetSlot',
     isPersonal: false,
