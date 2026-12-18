@@ -1,6 +1,7 @@
 // =============================================================
 // [구글 Apps Script 동기화 엔진 v2.0 - 2/3: 출석 큐, 데이터 동기화, 시트 UI 및 전환]
-// 분할 출처: js/api-gas.js (수정 B안 1-2단계 · 전체 클린 복구본)
+// 3-2단계 전체 수정본 (생략 없음 · final_critical_audit.md 3번 연동)
+// 분할 출처: js/api-gas.js (수정 B안 1-2단계)
 // 로드 순서: js/state-utils.js, js/pwa-env.js, js/api-gas-core.js 이후 /
 //            js/api-gas.js(Code.gs 생성기) 및 뷰 모듈보다 먼저 로드
 // 의존성: js/api-gas-core.js(getAdminToken, clearAdminToken, hasValidAdminToken,
@@ -10,7 +11,8 @@
 //                           normalizeTimeStr, getKoreaTodayStr),
 //         js/pwa-env.js(isValidGasUrl, normalizeGasUrlKey, getAppBaseUrl,
 //                       clearPendingSyncQueues, resetSchoolContextForSwitch,
-//                       updateDynamicPwaManifest),
+//                       updateDynamicPwaManifest, encodeLibParam,
+//                       clearSchoolUrlQuery, syncBrowserUrlWithGas),
 //         js/sos-engine.js(syncPendingOverridesWithServer, renderSosFloatingBanner - 런타임 호출),
 //         js/views-admin.js(isTimeSlotsProtectedFromSync, clearTimeSlotsDirty,
 //                           isBasicSettingsProtectedFromSync, clearBasicSettingsDirty - 런타임 호출),
@@ -26,9 +28,12 @@
 // 3. 모달 종료 비동기 history.back() 충돌 차단 (final_critical_audit.md 1번):
 //    executeDisconnectConfirmed()에서 closeModal('disconnectModal', false)를 사용하고
 //    고아 modal 히스토리 항목을 현재 탭 상태로 replaceState 치환
-// 4. 누락/파손 함수 완전 복구:
-//    downloadCurrentSheetAsExcel(), disconnectCurrentGoogleSheet(),
-//    executeDisconnectConfirmed(), saveGasUrlFromSettings() 전체 복원
+// 4. iOS 홈 화면 추가 및 주소창 ?lib=... 연동 (final_critical_audit.md 3번 · 3-2단계):
+//    - executeDisconnectConfirmed(): clearSchoolUrlQuery({ force: true })로 쿼리를 제거해
+//      연동 해제 후 새로고침 시 이전 시트로 자동 재연결되는 현상 차단
+//    - saveGasUrlFromSettings(): syncBrowserUrlWithGas(gasApiUrl, { force: true, clearWhenInvalid: true })로
+//      최초 연결·재연결·타 학교 전환 시 주소창 ?lib=...를 즉시 갱신(로그인 모달 pushState 이전에 반영)
+//    - updateDedicatedShareUI(): pwa-env.js의 encodeLibParam()을 재사용해 인코딩 기준 일원화
 // =============================================================
 
 // 출석 대기 큐(lib_pending_attendance) 정책 상수
@@ -64,6 +69,94 @@ function _isSameSyncGasUrl(urlA, urlB) {
   const keyA = _normalizeSyncGasUrlKey(urlA);
   const keyB = _normalizeSyncGasUrlKey(urlB);
   return !!(keyA && keyB && keyA === keyB);
+}
+
+// 현재 탭 history.state 보존 헬퍼 (폴백 전용)
+function _getSyncPreservedHistoryState() {
+  try {
+    if (window.history.state && window.history.state.appPage) {
+      return window.history.state;
+    }
+  } catch (e) {}
+  return {
+    appPage: 'main',
+    tab: (typeof currentActiveTab !== 'undefined' && currentActiveTab) ? currentActiveTab : 'today'
+  };
+}
+
+// 주소창에서 ?lib= / ?gas= 쿼리를 안전하게 제거 (pwa-env.js 헬퍼 우선 호출 + 동일 규칙 폴백)
+function _clearSchoolUrlQuerySafe(options = {}) {
+  if (typeof clearSchoolUrlQuery === 'function') {
+    clearSchoolUrlQuery(options);
+    return;
+  }
+  try {
+    if (!window.location.origin || window.location.origin === 'null') return;
+    if (!window.location.search) return;
+
+    const baseUrl = (typeof getAppBaseUrl === 'function' && getAppBaseUrl())
+      ? getAppBaseUrl()
+      : (window.location.origin + window.location.pathname);
+    const existingParams = new URLSearchParams(window.location.search);
+    if (!existingParams.has('lib') && !existingParams.has('gas')) return;
+
+    const remainingParts = [];
+    existingParams.forEach((value, key) => {
+      if (key !== 'lib' && key !== 'gas') {
+        remainingParts.push(`${encodeURIComponent(key)}=${encodeURIComponent(value)}`);
+      }
+    });
+
+    const hashPart = window.location.hash || '';
+    const nextUrl = remainingParts.length > 0
+      ? `${baseUrl}?${remainingParts.join('&')}${hashPart}`
+      : `${baseUrl}${hashPart}`;
+    if (nextUrl !== window.location.href) {
+      window.history.replaceState(_getSyncPreservedHistoryState(), document.title, nextUrl);
+    }
+  } catch (e) {}
+}
+
+// 주소창에 현재 학교의 정규 ?lib=... 쿼리를 안전하게 반영 (pwa-env.js 헬퍼 우선 호출 + 동일 규칙 폴백)
+function _syncBrowserUrlWithGasSafe(gasUrl, options = {}) {
+  if (typeof syncBrowserUrlWithGas === 'function') {
+    syncBrowserUrlWithGas(gasUrl, options);
+    return;
+  }
+  try {
+    const cleanGas = String(gasUrl || '').trim();
+    const isValid = (typeof isValidGasUrl === 'function')
+      ? isValidGasUrl(cleanGas)
+      : /^https:\/\/script\.google\.com\//i.test(cleanGas);
+    if (!isValid) {
+      if (options.clearWhenInvalid) _clearSchoolUrlQuerySafe(options);
+      return;
+    }
+    if (!window.location.origin || window.location.origin === 'null') return;
+
+    const encodedLib = (typeof encodeLibParam === 'function')
+      ? encodeLibParam(cleanGas)
+      : encodeURIComponent(btoa(cleanGas));
+    if (!encodedLib) return;
+
+    const baseUrl = (typeof getAppBaseUrl === 'function' && getAppBaseUrl())
+      ? getAppBaseUrl()
+      : (window.location.origin + window.location.pathname);
+    const existingParams = new URLSearchParams(window.location.search || '');
+    const nextParts = [];
+    existingParams.forEach((value, key) => {
+      if (key !== 'lib' && key !== 'gas') {
+        nextParts.push(`${encodeURIComponent(key)}=${encodeURIComponent(value)}`);
+      }
+    });
+    nextParts.push(`lib=${encodedLib}`);
+
+    const hashPart = window.location.hash || '';
+    const nextUrl = `${baseUrl}?${nextParts.join('&')}${hashPart}`;
+    if (nextUrl !== window.location.href) {
+      window.history.replaceState(_getSyncPreservedHistoryState(), document.title, nextUrl);
+    }
+  } catch (e) {}
 }
 
 // 시간대(B12) 및 기본 설정(B2, B6:B11) 편집·대기 보호 플래그 일괄 해제
@@ -283,7 +376,11 @@ function reconcilePendingAttendanceWithServer(serverAttendance, reqGasUrl, reqSe
         ) {
           attendanceLog[pKey] = Object.assign({}, attendanceLog[pKey], { updatedAtMs: serverUpdatedAtMs });
           const fbKey = `${pRec.date}_${pRec.time}_${pRec.name}`;
-          if (attendanceLog[fbKey] && Number(attendanceLog[fbKey].ts || 0) === sentTs) {
+          if (
+            attendanceLog[fbKey] &&
+            (!attendanceLog[fbKey].slotKey || attendanceLog[fbKey].slotKey === slotKey) &&
+            Number(attendanceLog[fbKey].ts || 0) === sentTs
+          ) {
             attendanceLog[fbKey] = Object.assign({}, attendanceLog[fbKey], { updatedAtMs: serverUpdatedAtMs });
           }
           try { safeStorage.setItem('lib_cache_attendance', JSON.stringify(attendanceLog)); } catch (e) {}
@@ -629,15 +726,31 @@ function updateDedicatedShareUI() {
   const cleanOrigin = (typeof getAppBaseUrl === 'function' && getAppBaseUrl())
     ? getAppBaseUrl()
     : ((window.location.origin && window.location.origin !== 'null') ? (window.location.origin + window.location.pathname) : '');
-  if (!cleanOrigin) return;
+  if (!cleanOrigin) {
+    urlInput.value = '';
+    shareCard.classList.add('hidden');
+    return;
+  }
 
   try {
-    const base64Gas = btoa(trimmedUrl);
-    const fullShareUrl = `${cleanOrigin}?lib=${encodeURIComponent(base64Gas)}`;
+    // pwa-env.js의 encodeLibParam()을 재사용해 주소창 쿼리·매니페스트·공유 링크 인코딩 통일
+    const encodedLib = (typeof encodeLibParam === 'function')
+      ? encodeLibParam(trimmedUrl)
+      : encodeURIComponent(btoa(trimmedUrl));
+    if (!encodedLib) {
+      urlInput.value = '';
+      shareCard.classList.add('hidden');
+      return;
+    }
+
+    const fullShareUrl = `${cleanOrigin}?lib=${encodedLib}`;
     urlInput.value = fullShareUrl;
     shareCard.classList.remove('hidden');
     if (typeof updateDynamicPwaManifest === 'function') updateDynamicPwaManifest();
-  } catch (e) {}
+  } catch (e) {
+    urlInput.value = '';
+    shareCard.classList.add('hidden');
+  }
 }
 
 function downloadCurrentSheetAsExcel() {
@@ -680,7 +793,7 @@ function disconnectCurrentGoogleSheet() {
   }
 }
 
-// 연동 해제 실행: 세션/캐시/dirty 정리 및 비동기 history.back() 토스트 덮어쓰기 차단
+// 연동 해제 실행: 세션/캐시/dirty 정리, 비동기 history.back() 차단 및 주소창 ?lib=... 제거
 function executeDisconnectConfirmed() {
   try {
     // closeModal('disconnectModal', false)로 비동기 popstate를 차단하고, 직후 고아 modal 항목을 치환하기 위해 확인
@@ -741,17 +854,32 @@ function executeDisconnectConfirmed() {
 
     _clearLocalSchoolDataCaches();
     _resetAdminSessionUIState(true);
-    updateConnectedSheetUI();
-    if (typeof updateDynamicPwaManifest === 'function') updateDynamicPwaManifest();
-    if (typeof renderAllViews === 'function') renderAllViews();
 
-    // 닫힌 disconnectModal이 남긴 고아 modal 히스토리 항목을 현재 탭 상태로 안전하게 치환 (URL 쿼리는 보존)
-    if (hadDisconnectModalHistory) {
-      const nextTab = (typeof currentActiveTab !== 'undefined' && currentActiveTab) ? currentActiveTab : 'today';
+    // 닫힌 disconnectModal이 남긴 고아 modal 항목(또는 이탈한 admin 탭 상태)을 현재 탭 상태로 먼저 치환
+    const nextTab = (typeof currentActiveTab !== 'undefined' && currentActiveTab) ? currentActiveTab : 'today';
+    let shouldReplaceMainTabState = hadDisconnectModalHistory;
+    if (!shouldReplaceMainTabState) {
+      try {
+        shouldReplaceMainTabState = !!(
+          history.state &&
+          history.state.appPage === 'main' &&
+          history.state.tab === 'admin' &&
+          nextTab === 'today'
+        );
+      } catch (e) {}
+    }
+    if (shouldReplaceMainTabState) {
       try {
         history.replaceState({ appPage: 'main', tab: nextTab }, document.title);
       } catch (e) {}
     }
+
+    // 3-2단계: 주소창의 ?lib= / ?gas= 제거 (새로고침 시 이전 시트로 자동 재연결되는 현상 원천 차단)
+    _clearSchoolUrlQuerySafe({ force: true });
+
+    updateConnectedSheetUI();
+    if (typeof updateDynamicPwaManifest === 'function') updateDynamicPwaManifest();
+    if (typeof renderAllViews === 'function') renderAllViews();
   } catch (err) {
     console.error('executeDisconnectConfirmed error:', err);
     showToast('⚠️ 시트 연동 해제 처리 중 오류가 발생했습니다.');
@@ -817,10 +945,24 @@ function saveGasUrlFromSettings() {
       _resetAdminSessionUIState(true);
     }
 
+    // admin 탭 이탈 시 history.state.tab도 today로 정규화
+    if (typeof currentActiveTab !== 'undefined' && currentActiveTab === 'today') {
+      try {
+        if (history.state && history.state.appPage === 'main' && history.state.tab === 'admin') {
+          history.replaceState({ appPage: 'main', tab: 'today' }, document.title);
+        }
+      } catch (e) {}
+    }
+
     gasApiUrl = val;
     safeStorage.setItem('lib_gas_url', gasApiUrl);
     safeStorage.setItem('lib_last_gas_url', gasApiUrl);
     if (inEl) inEl.value = gasApiUrl;
+
+    // 3-2단계: 재로그인 모달 pushState 이전에 주소창 ?lib=...를 새 학교 키로 갱신
+    // (새로고침 시 이전 학교로 복귀하거나 iOS 홈 화면 추가 시 연동 키가 누락되는 현상 차단)
+    _syncBrowserUrlWithGasSafe(gasApiUrl, { force: true, clearWhenInvalid: true });
+
     if (typeof updateDynamicPwaManifest === 'function') updateDynamicPwaManifest();
 
     if (isDifferentSchool) {
