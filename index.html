@@ -714,7 +714,8 @@
           <span>·</span>
           <span>© 2026 Sung soo Kim</span>
         </div>
-        <button type="button" onclick="closeModal('coverModal'); openModal('adminLoginModal');" class="hover:text-amber-600 transition-colors flex items-center space-x-1 font-semibold">
+        <!-- 비동기 history.back() popstate로 직후 열린 adminLoginModal이 닫히는 충돌 방지 -->
+        <button type="button" onclick="closeModal('coverModal', false); openModal('adminLoginModal');" class="hover:text-amber-600 transition-colors flex items-center space-x-1 font-semibold">
           <i class="fa-solid fa-lock text-[10px]"></i>
           <span>사서교사 / 관리자</span>
         </button>
