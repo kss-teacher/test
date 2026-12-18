@@ -384,6 +384,30 @@ function handleAdminHeaderButtonClick() {
   }
 }
 
+// 로그인 모달 종료 직후 비동기 history.back() 충돌 및 고아 modal 히스토리 적재 방지
+function _switchToAdminTabFromLoginModal() {
+  let canReplaceModalHistory = false;
+  try {
+    canReplaceModalHistory = !!(
+      history.state &&
+      history.state.appPage === 'modal' &&
+      history.state.modalId === 'adminLoginModal'
+    );
+  } catch (e) {
+    canReplaceModalHistory = false;
+  }
+
+  if (typeof showTab === 'function') {
+    showTab('admin', !canReplaceModalHistory);
+  }
+
+  if (canReplaceModalHistory && typeof currentActiveTab !== 'undefined' && currentActiveTab === 'admin') {
+    try {
+      history.replaceState({ appPage: 'main', tab: 'admin' }, document.title);
+    } catch (e) {}
+  }
+}
+
 async function executeAdminLogin() {
   if (isAdminLoggingIn) return;
 
@@ -430,7 +454,7 @@ async function executeAdminLogin() {
         if (cfgNameIn && typeof adminName !== 'undefined') cfgNameIn.value = adminName;
         if (cfgIdIn && typeof adminId !== 'undefined') cfgIdIn.value = adminId;
 
-        closeModal('adminLoginModal');
+        closeModal('adminLoginModal', false);
         if (headerBtnText) headerBtnText.textContent = '로그아웃';
 
         if (res.data.mustChangeDefaultPassword) {
@@ -439,7 +463,7 @@ async function executeAdminLogin() {
           showToast('👑 사서 관리자로 인증되었습니다.');
         }
 
-        showTab('admin');
+        _switchToAdminTabFromLoginModal();
         if (typeof renderAllViews === 'function') renderAllViews();
         if (typeof fetchGasData === 'function') fetchGasData(true);
         return;
@@ -473,10 +497,10 @@ async function executeAdminLogin() {
   if (inputId === localId && inputPw === localPw) {
     isAdminLoggedIn = true;
     if (pwInput) pwInput.value = '';
-    closeModal('adminLoginModal');
+    closeModal('adminLoginModal', false);
     if (headerBtnText) headerBtnText.textContent = '로그아웃';
     showToast('👑 로컬 관리자 모드로 진입했습니다. [1. 구글 시트 연동]에서 시트를 연결해 주세요.');
-    showTab('admin');
+    _switchToAdminTabFromLoginModal();
     if (typeof renderAllViews === 'function') renderAllViews();
   } else {
     showToast('⚠️ 아이디 또는 비밀번호가 올바르지 않습니다. (미연동 초기값: admin / admin1234)');
