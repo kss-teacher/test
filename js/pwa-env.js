@@ -1,5 +1,23 @@
 // =============================================================
 // [PWA 자가치유(Auto-Healing), 설치 배너, 환경 감지 및 히스토리 제어]
+// 1-5단계 전체 수정본 (생략 없음 · final_critical_audit.md 1번 마무리)
+// 의존성: js/state-utils.js(safeStorage, showToast, openModal, closeModal,
+//                           GGUMBIT_MODAL_IDS, consumeSuppressedCloseModalPopstate),
+//         js/api-gas-core.js(getAdminToken, clearAdminToken, adminLogoutViaGas - 런타임 호출),
+//         js/views-admin.js(clearTimeSlotsDirty, clearBasicSettingsDirty - 런타임 호출),
+//         js/sos-engine.js(renderSosFloatingBanner - 런타임 호출),
+//         js/views-roster-profile.js(updateUserBadgeUI - 런타임 호출),
+//         js/app.js(showTab - 런타임 호출)
+//
+// [1-5단계 반영 사항]
+// 1. initNavigationHistory() popstate 핸들러에 consumeSuppressedCloseModalPopstate()
+//    및 GGUMBIT_MODAL_IDS(미로드 폴백 포함) 연동 -> closeModal() 자체 history.back() 충돌 차단
+// 2. initUrlParameters() / initNavigationHistory()에서 빈 history.state({}) 잔류 보정
+// 3. resetSchoolContextForSwitch() 단독 호출 대비 이전 학교 토큰 폐기(adminLogoutViaGas)
+//    및 clearAdminToken() 안전 방어 추가
+// 4. 리스너 중복 바인딩 방지 및 userChoice 예외 방어 추가
+// ※ 참고: ③번 iOS ?lib=... 쿼리 유지는 연동 해제/학교 전환 시 재연결 방지를 위해
+//         js/api-gas-sync.js와 짝으로 별도 단계에서 반영합니다.
 // =============================================================
 
 let deferredInstallPrompt = null;
@@ -8,7 +26,9 @@ let _currentManifestBlobUrl = null;
 let _currentManifestHref = '';
 let _currentManifestJson = '';
 
-// 1. 실행 환경 감지 (카카오톡 인앱 / iOS / PWA Standalone)
+// -------------------------------------------------------------
+// 1. 실행 환경 감지 및 Apps Script URL 검증/정규화
+// -------------------------------------------------------------
 function isKakaoTalkBrowser() {
   return /KAKAOTALK/i.test(navigator.userAgent);
 }
@@ -50,7 +70,9 @@ function getAppBaseUrl() {
   return '';
 }
 
+// -------------------------------------------------------------
 // 2. 학교 전환·신규 연동 시 미전송 대기 큐 및 이전 학교 캐시 분리 유틸리티
+// -------------------------------------------------------------
 function clearPendingSyncQueues() {
   safeStorage.removeItem('lib_pending_overrides');
   safeStorage.removeItem('lib_pending_attendance');
@@ -66,6 +88,26 @@ function clearPendingSyncQueues() {
 
 function resetSchoolContextForSwitch() {
   clearPendingSyncQueues();
+
+  // 단독 호출 시에도 이전 학교 관리자 세션 토큰이 남지 않도록 서버 폐기 후 로컬 삭제
+  const prevSchoolUrl = String(
+    (typeof gasApiUrl !== 'undefined' && gasApiUrl) ||
+    safeStorage.getItem('lib_gas_url') ||
+    safeStorage.getItem('lib_last_gas_url') ||
+    ''
+  ).trim();
+  const staleToken = (typeof getAdminToken === 'function') ? getAdminToken() : '';
+  if (prevSchoolUrl && staleToken && typeof adminLogoutViaGas === 'function') {
+    adminLogoutViaGas(prevSchoolUrl, staleToken);
+  }
+  if (typeof clearAdminToken === 'function') {
+    clearAdminToken();
+  } else {
+    try {
+      sessionStorage.removeItem('lib_admin_token');
+      sessionStorage.removeItem('lib_admin_token_exp');
+    } catch (e) {}
+  }
 
   // 진행 중이던 이전 학교 요청의 지연 응답 무효화
   window._gasFetchSeq = (window._gasFetchSeq || 0) + 1;
@@ -160,7 +202,9 @@ function resetSchoolContextForSwitch() {
   if (typeof updateUserBadgeUI === 'function') updateUserBadgeUI();
 }
 
+// -------------------------------------------------------------
 // 3. PWA 매니페스트 자가치유 (절대 start_url/scope + Blob URL 우선, data: 폴백)
+// -------------------------------------------------------------
 function updateDynamicPwaManifest() {
   const manifestEl = document.getElementById('pwaManifestLink');
   if (!manifestEl) return;
@@ -239,7 +283,9 @@ function updateDynamicPwaManifest() {
   }
 }
 
+// -------------------------------------------------------------
 // 4. URL 파라미터(?lib=...) 자동 감지, 시트 키 복원 및 학교 전환 보호
+// -------------------------------------------------------------
 function decodeLibParam(param) {
   const raw = String(param || '').trim();
   if (!raw) return '';
@@ -280,7 +326,7 @@ function initUrlParameters() {
         const wasDisconnected = !normalizeGasUrlKey(prevActiveUrl);
 
         if (isDifferentSchool) {
-          // A학교 -> B학교 전환 시(연동 해제 후 전환 포함) 이전 캐시·대기 큐·계정/신원 상태 완전 초기화
+          // A학교 -> B학교 전환 시(연동 해제 후 전환 포함) 이전 캐시·대기 큐·세션 토큰 완전 초기화
           resetSchoolContextForSwitch();
         } else if (wasDisconnected) {
           // 미연동 상태에서 새로 연결될 때도 잔류 대기 큐가 새 시트로 전송되지 않도록 정리
@@ -304,62 +350,97 @@ function initUrlParameters() {
     }
 
     // 카카오톡 내부 브라우저는 외부 브라우저 전환 시 파라미터 유실을 막기 위해 쿼리 유지
+    // (기존 appPage state가 덮어써지지 않도록 보존하며 정리)
+    // ※ iOS Safari 홈 화면 추가용 ?lib=... 유지는 api-gas-sync.js 쿼리 정리와 함께 ③번 단계에서 전환
     if (!isKakaoTalkBrowser() && window.location.search && window.location.origin && window.location.origin !== 'null') {
       const cleanUrl = window.location.origin + window.location.pathname;
-      window.history.replaceState({}, document.title, cleanUrl);
+      const nextState = (window.history.state && window.history.state.appPage)
+        ? window.history.state
+        : { appPage: 'main', tab: (typeof currentActiveTab !== 'undefined' && currentActiveTab) ? currentActiveTab : 'today' };
+      window.history.replaceState(nextState, document.title, cleanUrl);
     }
   } catch (e) {}
 
   updateDynamicPwaManifest();
 }
 
+// -------------------------------------------------------------
 // 5. 모바일 하드웨어 뒤로가기(popstate) 모달·탭·종료 방어
+// -------------------------------------------------------------
+function _getNavModalIdList() {
+  if (typeof GGUMBIT_MODAL_IDS !== 'undefined' && Array.isArray(GGUMBIT_MODAL_IDS)) {
+    return GGUMBIT_MODAL_IDS;
+  }
+  return [
+    'iosInstallGuideModal', 'qrCodeModal', 'manualModal', 'resetModal',
+    'disconnectModal', 'substituteAcceptModal', 'substituteRequestModal',
+    'membersModal', 'scheduleAssignmentModal', 'adminLoginModal', 'coverModal'
+  ];
+}
+
 function initNavigationHistory() {
   try {
-    if (!history.state) {
-      history.replaceState({ appPage: 'main', tab: 'today' }, document.title);
+    // history.state가 없거나 빈 객체({})인 경우 기본 메인 탭 상태로 정규화
+    if (!history.state || !history.state.appPage) {
+      const initialTab = (typeof currentActiveTab !== 'undefined' && currentActiveTab) ? currentActiveTab : 'today';
+      history.replaceState({ appPage: 'main', tab: initialTab }, document.title);
     }
   } catch (e) {}
 
-  window.addEventListener('popstate', function () {
-    const activeModals = [
-      'iosInstallGuideModal', 'qrCodeModal', 'manualModal', 'resetModal',
-      'disconnectModal', 'substituteAcceptModal', 'substituteRequestModal',
-      'membersModal', 'scheduleAssignmentModal', 'adminLoginModal', 'coverModal'
-    ];
+  if (window._ggumbitNavHistoryBound) return;
+  window._ggumbitNavHistoryBound = true;
 
-    for (const mId of activeModals) {
-      const m = document.getElementById(mId);
-      if (m && !m.classList.contains('hidden') && m.style.display !== 'none') {
-        closeModal(mId, false);
+  window.addEventListener('popstate', function () {
+    try {
+      // closeModal()의 자체 history.back()으로 발생한 비동기 popstate는 1회 안전하게 무시
+      // (관리자 로그인 직후 today 튕김, 연동 해제 직후 종료 토스트 덮어쓰기 등 원천 차단)
+      if (typeof consumeSuppressedCloseModalPopstate === 'function' && consumeSuppressedCloseModalPopstate()) {
         return;
       }
-    }
 
-    if (typeof currentActiveTab !== 'undefined' && currentActiveTab !== 'today') {
-      showTab('today', false);
-      return;
-    }
+      const activeModals = _getNavModalIdList();
+      for (const mId of activeModals) {
+        const m = document.getElementById(mId);
+        if (m && !m.classList.contains('hidden') && m.style.display !== 'none') {
+          if (typeof closeModal === 'function') closeModal(mId, false);
+          return;
+        }
+      }
 
-    const now = Date.now();
-    if (now - lastBackPressedTime < 2000) {
-      return;
+      if (typeof currentActiveTab !== 'undefined' && currentActiveTab !== 'today') {
+        if (typeof showTab === 'function') showTab('today', false);
+        return;
+      }
+
+      const now = Date.now();
+      if (now - lastBackPressedTime < 2000) {
+        return;
+      }
+      lastBackPressedTime = now;
+      if (typeof showToast === 'function') {
+        showToast('뒤로 가기를 한 번 더 누르면 종료됩니다.');
+      }
+      try {
+        history.pushState({ appPage: 'main', tab: 'today' }, document.title);
+      } catch (err) {}
+    } catch (err) {
+      console.error('popstate handler error:', err);
     }
-    lastBackPressedTime = now;
-    showToast('뒤로 가기를 한 번 더 누르면 종료됩니다.');
-    try {
-      history.pushState({ appPage: 'main', tab: 'today' }, document.title);
-    } catch (err) {}
   });
 }
 
+// -------------------------------------------------------------
 // 6. PWA 홈 화면 설치 배너 및 프롬프트 엔진
+// -------------------------------------------------------------
 function initPwaInstallEngine() {
-  window.addEventListener('beforeinstallprompt', (e) => {
-    e.preventDefault();
-    deferredInstallPrompt = e;
-    renderPwaInstallBanner();
-  });
+  if (!window._ggumbitPwaPromptBound) {
+    window._ggumbitPwaPromptBound = true;
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      deferredInstallPrompt = e;
+      renderPwaInstallBanner();
+    });
+  }
 
   renderPwaInstallBanner();
 }
@@ -418,15 +499,21 @@ function renderPwaInstallBanner() {
 
 function handlePwaInstallButtonClick() {
   if (deferredInstallPrompt) {
-    deferredInstallPrompt.prompt();
-    deferredInstallPrompt.userChoice.then((choiceResult) => {
-      if (choiceResult.outcome === 'accepted') {
-        showToast('🎉 꿈빛 앱이 홈 화면에 성공적으로 추가되었습니다!');
-        const banner = document.getElementById('pwaInstallBanner');
-        if (banner) banner.classList.add('hidden');
-      }
+    try {
+      deferredInstallPrompt.prompt();
+      deferredInstallPrompt.userChoice.then((choiceResult) => {
+        if (choiceResult && choiceResult.outcome === 'accepted') {
+          showToast('🎉 꿈빛 앱이 홈 화면에 성공적으로 추가되었습니다!');
+          const banner = document.getElementById('pwaInstallBanner');
+          if (banner) banner.classList.add('hidden');
+        }
+        deferredInstallPrompt = null;
+      }).catch(() => {
+        deferredInstallPrompt = null;
+      });
+    } catch (e) {
       deferredInstallPrompt = null;
-    });
+    }
     return;
   }
 
