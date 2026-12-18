@@ -1,6 +1,6 @@
 // =============================================================
 // [구글 Apps Script 동기화 엔진 v2.0 - 2/3: 출석 큐, 데이터 동기화, 시트 UI 및 전환]
-// 분할 출처: js/api-gas.js (수정 B안 1-2단계)
+// 분할 출처: js/api-gas.js (수정 B안 1-2단계 · 전체 클린 복구본)
 // 로드 순서: js/state-utils.js, js/pwa-env.js, js/api-gas-core.js 이후 /
 //            js/api-gas.js(Code.gs 생성기) 및 뷰 모듈보다 먼저 로드
 // 의존성: js/api-gas-core.js(getAdminToken, clearAdminToken, hasValidAdminToken,
@@ -16,14 +16,22 @@
 //                           isBasicSettingsProtectedFromSync, clearBasicSettingsDirty - 런타임 호출),
 //         js/app.js(showTab, renderAllViews - 런타임 호출)
 //
-// [1-2단계 주요 반영 사항 (current_critical_audit.md 1·2번)]
-// 1. 기본 설정 보호 연동: applyServerSystemData()에서 isBasicSettingsProtectedFromSync()
-//    를 호출해 편집 중·저장 대기 창(10분) 동안 7개 운영 설정 전역 상태와 캐시 덮어쓰기를 차단
-// 2. 세션/캐시/플래그 일괄 정리: 연동 해제, 최초 시트 연결, 해제 후 재연결, 타 학교 전환 시
-//    관리자 상태·헤더 버튼·admin 탭·timeSlots/basicSettings dirty·이전 학교 캐시를 완전 정리
+// [반영 사항 요약]
+// 1. 기본 설정 보호 연동 (current_critical_audit.md 1번):
+//    applyServerSystemData()에서 isBasicSettingsProtectedFromSync()를 호출해
+//    편집 중·10분 저장 대기 창 동안 7개 운영 설정 전역 상태와 캐시 덮어쓰기를 차단
+// 2. 세션/캐시/플래그 일괄 정리 (current_critical_audit.md 2번):
+//    연동 해제, 최초 시트 연결, 해제 후 재연결, 타 학교 전환 시 관리자 상태,
+//    헤더 버튼, admin 탭, timeSlots/basicSettings dirty, 이전 학교 캐시를 완전 정리
+// 3. 모달 종료 비동기 history.back() 충돌 차단 (final_critical_audit.md 1번):
+//    executeDisconnectConfirmed()에서 closeModal('disconnectModal', false)를 사용하고
+//    고아 modal 히스토리 항목을 현재 탭 상태로 replaceState 치환
+// 4. 누락/파손 함수 완전 복구:
+//    downloadCurrentSheetAsExcel(), disconnectCurrentGoogleSheet(),
+//    executeDisconnectConfirmed(), saveGasUrlFromSettings() 전체 복원
 // =============================================================
 
-// 출석 대기 큐(lib_pending_attendance) 정책 상수 (js/api-gas.js에서 이동)
+// 출석 대기 큐(lib_pending_attendance) 정책 상수
 const PENDING_ATT_TTL_MS = 30 * 60 * 1000;      // 최대 보존 시간(30분)
 const PENDING_ATT_RETRY_COOLDOWN_MS = 15000;    // 항목별 재전송 최소 간격(15초)
 const PENDING_ATT_MAX_RETRIES = 5;              // 항목당 최대 재전송 횟수
@@ -311,185 +319,189 @@ function applyServerSystemData(data, reqGasUrl, reqSeq, silent) {
   if (!_isSameSyncGasUrl(_getSyncActiveGasUrl(), reqGasUrl) || reqSeq !== window._gasFetchSeq) return;
   if (!data || typeof data !== 'object') return;
 
-  const statusBadge = document.getElementById('sheetConnectionStatusBadge');
-  if (typeof clearLegacyStoredPassword === 'function') {
-    clearLegacyStoredPassword();
-  }
-
-  // 인증된 응답에 포함된 시트 메타데이터 갱신 (비인증 응답에서는 빈 값으로 전달됨)
-  if (data.spreadsheetUrl) {
-    const rawSheetUrl = String(data.spreadsheetUrl).trim();
-    if (/^https:\/\//i.test(rawSheetUrl)) {
-      connectedSheetUrl = rawSheetUrl;
-      safeStorage.setItem('lib_connected_sheet_url', connectedSheetUrl);
+  try {
+    const statusBadge = document.getElementById('sheetConnectionStatusBadge');
+    if (typeof clearLegacyStoredPassword === 'function') {
+      clearLegacyStoredPassword();
     }
-  }
-  if (data.spreadsheetId) {
-    const rawSheetId = String(data.spreadsheetId).trim();
-    if (/^[a-zA-Z0-9-_]+$/.test(rawSheetId)) {
-      connectedSheetId = rawSheetId;
-      safeStorage.setItem('lib_connected_sheet_id', connectedSheetId);
-    }
-  }
-  updateConnectedSheetUI();
 
-  // 관리자 이름/아이디 (포커스 보호)
-  const activeEl = document.activeElement;
-  if (data.adminName) {
-    adminName = String(data.adminName).trim();
-    safeStorage.setItem('lib_admin_name', adminName);
-    const admNameIn = document.getElementById('cfgAdminNameInput');
-    if (admNameIn && activeEl !== admNameIn) admNameIn.value = adminName;
-  }
-  if (data.adminId) {
-    adminId = String(data.adminId).trim();
-    safeStorage.setItem('lib_admin_id', adminId);
-    const admIdIn = document.getElementById('cfgAdminIdInput');
-    if (admIdIn && activeEl !== admIdIn) admIdIn.value = adminId;
-  }
-  // 보안 정책: data.adminPassword는 응답에 포함되더라도 절대 메모리·스토리지에 저장하지 않음
-
-  // [리포트 1번 해결] 기본 설정 7개 항목 보호 판별 (편집 중·10분 저장 대기 창 동안 전역/캐시 덮어쓰기 차단)
-  const serverBasicCfg = {
-    libraryName: (data.libraryName !== undefined) ? String(data.libraryName).trim() : orgName,
-    cycleType: (data.cycleType !== undefined) ? String(data.cycleType).trim() : cycleType,
-    slotCapacity: (data.slotCapacity !== undefined)
-      ? Math.min(20, Math.max(1, parseInt(data.slotCapacity, 10) || 2))
-      : slotCapacity,
-    operatingDays: Array.isArray(data.operatingDays)
-      ? data.operatingDays.map(d => String(d || '').trim()).filter(Boolean)
-      : operatingDays,
-    autoHolidaysClose: (data.autoHolidaysClose !== undefined)
-      ? (data.autoHolidaysClose === true || data.autoHolidaysClose === 'true')
-      : autoHolidaysClose,
-    cycleBaseDate: (data.cycleBaseDate !== undefined) ? String(data.cycleBaseDate).trim() : cycleBaseDate,
-    cycleBaseWeek: (data.cycleBaseWeek !== undefined)
-      ? Math.min(4, Math.max(1, parseInt(data.cycleBaseWeek, 10) || 1))
-      : cycleBaseWeek
-  };
-
-  const isBasicProtected = (typeof isBasicSettingsProtectedFromSync === 'function')
-    ? isBasicSettingsProtectedFromSync(serverBasicCfg)
-    : !!window._basicSettingsEditingDirty;
-
-  if (!isBasicProtected) {
-    if (data.libraryName !== undefined && String(data.libraryName).trim() !== '') {
-      orgName = String(data.libraryName).trim();
-      safeStorage.setItem('lib_org_name', orgName);
-    }
-    if (data.cycleType !== undefined) {
-      const nextCycle = String(data.cycleType).trim();
-      if (['1주', '2주', '1달'].includes(nextCycle)) {
-        cycleType = nextCycle;
-        safeStorage.setItem('lib_cycle_type', cycleType);
+    // 인증된 응답에 포함된 시트 메타데이터 갱신 (비인증 응답에서는 빈 값으로 전달됨)
+    if (data.spreadsheetUrl) {
+      const rawSheetUrl = String(data.spreadsheetUrl).trim();
+      if (/^https:\/\//i.test(rawSheetUrl)) {
+        connectedSheetUrl = rawSheetUrl;
+        safeStorage.setItem('lib_connected_sheet_url', connectedSheetUrl);
       }
     }
-    if (data.slotCapacity !== undefined && data.slotCapacity !== '') {
-      slotCapacity = Math.min(20, Math.max(1, parseInt(data.slotCapacity, 10) || slotCapacity));
-      safeStorage.setItem('lib_slot_capacity', String(slotCapacity));
-    }
-    if (Array.isArray(data.operatingDays) && data.operatingDays.length > 0) {
-      const cleanedDays = data.operatingDays.map(d => String(d || '').trim()).filter(Boolean);
-      if (cleanedDays.length > 0) {
-        operatingDays = cleanedDays;
-        safeStorage.setItem('lib_operating_days', JSON.stringify(operatingDays));
+    if (data.spreadsheetId) {
+      const rawSheetId = String(data.spreadsheetId).trim();
+      if (/^[a-zA-Z0-9-_]+$/.test(rawSheetId)) {
+        connectedSheetId = rawSheetId;
+        safeStorage.setItem('lib_connected_sheet_id', connectedSheetId);
       }
     }
-    if (data.autoHolidaysClose !== undefined) {
-      autoHolidaysClose = (data.autoHolidaysClose === true || data.autoHolidaysClose === 'true');
-      safeStorage.setItem('lib_auto_holidays', String(autoHolidaysClose));
+    updateConnectedSheetUI();
+
+    // 관리자 이름/아이디 (포커스 보호)
+    const activeEl = document.activeElement;
+    if (data.adminName) {
+      adminName = String(data.adminName).trim();
+      safeStorage.setItem('lib_admin_name', adminName);
+      const admNameIn = document.getElementById('cfgAdminNameInput');
+      if (admNameIn && activeEl !== admNameIn) admNameIn.value = adminName;
     }
-    if (data.cycleBaseDate !== undefined) {
-      const nextBaseDate = String(data.cycleBaseDate).trim();
-      if (/^\d{4}-\d{2}-\d{2}$/.test(nextBaseDate)) {
-        cycleBaseDate = nextBaseDate;
-        safeStorage.setItem('lib_cycle_base_date', cycleBaseDate);
+    if (data.adminId) {
+      adminId = String(data.adminId).trim();
+      safeStorage.setItem('lib_admin_id', adminId);
+      const admIdIn = document.getElementById('cfgAdminIdInput');
+      if (admIdIn && activeEl !== admIdIn) admIdIn.value = adminId;
+    }
+    // 보안 정책: data.adminPassword는 응답에 포함되더라도 절대 메모리·스토리지에 저장하지 않음
+
+    // 기본 설정 7개 항목 보호 판별 (편집 중·10분 저장 대기 창 동안 전역/캐시 덮어쓰기 차단)
+    const serverBasicCfg = {
+      libraryName: (data.libraryName !== undefined) ? String(data.libraryName).trim() : orgName,
+      cycleType: (data.cycleType !== undefined) ? String(data.cycleType).trim() : cycleType,
+      slotCapacity: (data.slotCapacity !== undefined)
+        ? Math.min(20, Math.max(1, parseInt(data.slotCapacity, 10) || 2))
+        : slotCapacity,
+      operatingDays: Array.isArray(data.operatingDays)
+        ? data.operatingDays.map(d => String(d || '').trim()).filter(Boolean)
+        : operatingDays,
+      autoHolidaysClose: (data.autoHolidaysClose !== undefined)
+        ? (data.autoHolidaysClose === true || data.autoHolidaysClose === 'true')
+        : autoHolidaysClose,
+      cycleBaseDate: (data.cycleBaseDate !== undefined) ? String(data.cycleBaseDate).trim() : cycleBaseDate,
+      cycleBaseWeek: (data.cycleBaseWeek !== undefined)
+        ? Math.min(4, Math.max(1, parseInt(data.cycleBaseWeek, 10) || 1))
+        : cycleBaseWeek
+    };
+
+    const isBasicProtected = (typeof isBasicSettingsProtectedFromSync === 'function')
+      ? isBasicSettingsProtectedFromSync(serverBasicCfg)
+      : !!window._basicSettingsEditingDirty;
+
+    if (!isBasicProtected) {
+      if (data.libraryName !== undefined && String(data.libraryName).trim() !== '') {
+        orgName = String(data.libraryName).trim();
+        safeStorage.setItem('lib_org_name', orgName);
+      }
+      if (data.cycleType !== undefined) {
+        const nextCycle = String(data.cycleType).trim();
+        if (['1주', '2주', '1달'].includes(nextCycle)) {
+          cycleType = nextCycle;
+          safeStorage.setItem('lib_cycle_type', cycleType);
+        }
+      }
+      if (data.slotCapacity !== undefined && data.slotCapacity !== '') {
+        slotCapacity = Math.min(20, Math.max(1, parseInt(data.slotCapacity, 10) || slotCapacity));
+        safeStorage.setItem('lib_slot_capacity', String(slotCapacity));
+      }
+      if (Array.isArray(data.operatingDays) && data.operatingDays.length > 0) {
+        const cleanedDays = data.operatingDays.map(d => String(d || '').trim()).filter(Boolean);
+        if (cleanedDays.length > 0) {
+          operatingDays = cleanedDays;
+          safeStorage.setItem('lib_operating_days', JSON.stringify(operatingDays));
+        }
+      }
+      if (data.autoHolidaysClose !== undefined) {
+        autoHolidaysClose = (data.autoHolidaysClose === true || data.autoHolidaysClose === 'true');
+        safeStorage.setItem('lib_auto_holidays', String(autoHolidaysClose));
+      }
+      if (data.cycleBaseDate !== undefined) {
+        const nextBaseDate = String(data.cycleBaseDate).trim();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(nextBaseDate)) {
+          cycleBaseDate = nextBaseDate;
+          safeStorage.setItem('lib_cycle_base_date', cycleBaseDate);
+        }
+      }
+      if (data.cycleBaseWeek !== undefined && data.cycleBaseWeek !== '') {
+        cycleBaseWeek = Math.min(4, Math.max(1, parseInt(data.cycleBaseWeek, 10) || 1));
+        safeStorage.setItem('lib_cycle_base_week', String(cycleBaseWeek));
       }
     }
-    if (data.cycleBaseWeek !== undefined && data.cycleBaseWeek !== '') {
-      cycleBaseWeek = Math.min(4, Math.max(1, parseInt(data.cycleBaseWeek, 10) || 1));
-      safeStorage.setItem('lib_cycle_base_week', String(cycleBaseWeek));
+
+    // 운영 시간대(B12) 보호 판별 (인라인 편집 중·10분 저장 대기 창 동안 덮어쓰기 차단)
+    if (Array.isArray(data.timeSlots) && data.timeSlots.length > 0) {
+      const normalizedSlots = data.timeSlots
+        .filter(s => s && typeof s === 'object' && (s.name || s.startTime))
+        .map((s, idx) => ({
+          id: s.id || `t_${idx + 1}`,
+          name: String(s.name || `시간대 ${idx + 1}`).trim(),
+          startTime: normalizeTimeStr(s.startTime || ''),
+          endTime: normalizeTimeStr(s.endTime || '')
+        }))
+        .filter(s => s.startTime);
+
+      const isSlotsProtected = (typeof isTimeSlotsProtectedFromSync === 'function')
+        ? isTimeSlotsProtectedFromSync(normalizedSlots)
+        : (typeof activeEditingSlotId !== 'undefined' && activeEditingSlotId !== null);
+
+      if (normalizedSlots.length > 0 && !isSlotsProtected) {
+        timeSlots = normalizedSlots;
+        safeStorage.setItem('lib_time_slots', JSON.stringify(timeSlots));
+      }
     }
-  }
 
-  // 운영 시간대(B12) 보호 판별 (인라인 편집 중·10분 저장 대기 창 동안 덮어쓰기 차단)
-  if (Array.isArray(data.timeSlots) && data.timeSlots.length > 0) {
-    const normalizedSlots = data.timeSlots
-      .filter(s => s && typeof s === 'object' && (s.name || s.startTime))
-      .map((s, idx) => ({
-        id: s.id || `t_${idx + 1}`,
-        name: String(s.name || `시간대 ${idx + 1}`).trim(),
-        startTime: normalizeTimeStr(s.startTime || ''),
-        endTime: normalizeTimeStr(s.endTime || '')
-      }))
-      .filter(s => s.startTime);
-
-    const isSlotsProtected = (typeof isTimeSlotsProtectedFromSync === 'function')
-      ? isTimeSlotsProtectedFromSync(normalizedSlots)
-      : (typeof activeEditingSlotId !== 'undefined' && activeEditingSlotId !== null);
-
-    if (normalizedSlots.length > 0 && !isSlotsProtected) {
-      timeSlots = normalizedSlots;
-      safeStorage.setItem('lib_time_slots', JSON.stringify(timeSlots));
+    // 비인증 public 응답(authMode === 'server-token' && members: [])가 기존 관리자 캐시를 덮지 않도록 방어
+    if (Array.isArray(data.members)) {
+      const hasAdmin = (typeof hasValidAdminToken === 'function') && hasValidAdminToken();
+      const isAdminAuthenticatedResponse = !!data.isAdminSession;
+      const isNewServerPublicResponse = (data.authMode === 'server-token' && !isAdminAuthenticatedResponse);
+      if (!isNewServerPublicResponse) {
+        membersData = data.members;
+        safeStorage.setItem('lib_cache_members', JSON.stringify(membersData));
+      } else if (!hasAdmin) {
+        // 비인증 상태에서는 이전 개인정보 명부 캐시를 메모리에 남기지 않음
+        membersData = [];
+        safeStorage.removeItem('lib_cache_members');
+      }
     }
-  }
 
-  // 비인증 public 응답(authMode === 'server-token' && members: [])가 기존 관리자 캐시를 덮지 않도록 방어
-  if (Array.isArray(data.members)) {
-    const hasAdmin = (typeof hasValidAdminToken === 'function') && hasValidAdminToken();
-    const isAdminAuthenticatedResponse = !!data.isAdminSession;
-    const isNewServerPublicResponse = (data.authMode === 'server-token' && !isAdminAuthenticatedResponse);
-    if (!isNewServerPublicResponse) {
-      membersData = data.members;
-      safeStorage.setItem('lib_cache_members', JSON.stringify(membersData));
-    } else if (!hasAdmin) {
-      // 비인증 상태에서는 이전 개인정보 명부 캐시를 메모리에 남기지 않음
-      membersData = [];
-      safeStorage.removeItem('lib_cache_members');
+    if (Array.isArray(data.roster)) {
+      rosterData = data.roster.map(r => Object.assign({}, r, { time: normalizeTimeStr(r.time) }));
+      safeStorage.setItem('lib_cache_roster', JSON.stringify(rosterData));
     }
-  }
 
-  if (Array.isArray(data.roster)) {
-    rosterData = data.roster.map(r => Object.assign({}, r, { time: normalizeTimeStr(r.time) }));
-    safeStorage.setItem('lib_cache_roster', JSON.stringify(rosterData));
-  }
-
-  let hasServerOverrides = false;
-  if (data.overrides && typeof data.overrides === 'object') {
-    hasServerOverrides = true;
-    window._latestServerOverrides = Array.isArray(data.overrides) ? {} : Object.assign({}, data.overrides);
-    if (typeof syncPendingOverridesWithServer !== 'function') {
-      overrideLog = window._latestServerOverrides;
-      safeStorage.setItem('lib_cache_overrides', JSON.stringify(overrideLog));
+    let hasServerOverrides = false;
+    if (data.overrides && typeof data.overrides === 'object') {
+      hasServerOverrides = true;
+      window._latestServerOverrides = Array.isArray(data.overrides) ? {} : Object.assign({}, data.overrides);
+      if (typeof syncPendingOverridesWithServer !== 'function') {
+        overrideLog = window._latestServerOverrides;
+        safeStorage.setItem('lib_cache_overrides', JSON.stringify(overrideLog));
+      }
     }
-  }
 
-  if (data.serverTodayKst) {
-    const rawToday = String(data.serverTodayKst).trim();
-    if (/^\d{4}-\d{2}-\d{2}$/.test(rawToday)) {
-      serverTodayKst = rawToday;
+    if (data.serverTodayKst) {
+      const rawToday = String(data.serverTodayKst).trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(rawToday)) {
+        serverTodayKst = rawToday;
+      }
     }
-  }
 
-  if (data.attendance && typeof data.attendance === 'object') {
-    attendanceLog = reconcilePendingAttendanceWithServer(data.attendance, reqGasUrl, reqSeq);
-    safeStorage.setItem('lib_cache_attendance', JSON.stringify(attendanceLog));
-  }
+    if (data.attendance && typeof data.attendance === 'object') {
+      attendanceLog = reconcilePendingAttendanceWithServer(data.attendance, reqGasUrl, reqSeq);
+      safeStorage.setItem('lib_cache_attendance', JSON.stringify(attendanceLog));
+    }
 
-  if (hasServerOverrides || (data.attendance && typeof data.attendance === 'object')) {
-    if (typeof syncPendingOverridesWithServer === 'function') syncPendingOverridesWithServer(true);
-    if (typeof renderSosFloatingBanner === 'function') renderSosFloatingBanner();
-  }
+    if (hasServerOverrides || (data.attendance && typeof data.attendance === 'object')) {
+      if (typeof syncPendingOverridesWithServer === 'function') syncPendingOverridesWithServer(true);
+      if (typeof renderSosFloatingBanner === 'function') renderSosFloatingBanner();
+    }
 
-  if (statusBadge) {
-    statusBadge.textContent = '연동 완료 🟢';
-    statusBadge.className = 'text-[11px] font-bold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700';
-  }
+    if (statusBadge) {
+      statusBadge.textContent = '연동 완료 🟢';
+      statusBadge.className = 'text-[11px] font-bold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700';
+    }
 
-  if (typeof renderAllViews === 'function') renderAllViews();
-  if (typeof updateDynamicPwaManifest === 'function') updateDynamicPwaManifest();
-  if (!silent) {
-    showToast('🟢 구글 스프레드시트 원본과 실시간 동기화되었습니다.');
+    if (typeof renderAllViews === 'function') renderAllViews();
+    if (typeof updateDynamicPwaManifest === 'function') updateDynamicPwaManifest();
+    if (!silent) {
+      showToast('🟢 구글 스프레드시트 원본과 실시간 동기화되었습니다.');
+    }
+  } catch (err) {
+    console.error('applyServerSystemData error:', err);
   }
 }
 
@@ -555,6 +567,12 @@ function fetchGasData(silent = false) {
         statusBadge.textContent = '연결 대기';
         statusBadge.className = 'text-[11px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-500';
       }
+    }).catch(() => {
+      if (!_isSameSyncGasUrl(_getSyncActiveGasUrl(), reqGasUrl) || reqSeq !== window._gasFetchSeq) return;
+      if (statusBadge && !silent) {
+        statusBadge.textContent = '연결 대기';
+        statusBadge.className = 'text-[11px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-500';
+      }
     });
   }
 
@@ -574,6 +592,7 @@ function updateConnectedSheetUI() {
   const card = document.getElementById('connectedSheetCard');
   const link = document.getElementById('connectedSheetLink');
   const nameEl = document.getElementById('connectedSheetName');
+  const statusBadge = document.getElementById('sheetConnectionStatusBadge');
 
   if (card) {
     if (connectedSheetUrl) {
@@ -585,6 +604,11 @@ function updateConnectedSheetUI() {
     } else {
       card.classList.add('hidden');
     }
+  }
+
+  if (statusBadge && !_getSyncActiveGasUrl()) {
+    statusBadge.textContent = '미연동';
+    statusBadge.className = 'text-[11px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-500 whitespace-nowrap';
   }
 
   updateDedicatedShareUI();
@@ -624,169 +648,204 @@ function downloadCurrentSheetAsExcel() {
   }
   try {
     const exportUrl = `https://docs.google.com/spreadsheets/d/${sId}/export?format=xlsx`;
+    const safeOrgFile = String(orgName || '꿈빛도서관').replace(/[\\/:*?"<>|]/g, '_').trim() || '꿈빛도서관';
     const a = document.createElement('a');
     a.href = exportUrl;
     a.target = '_blank';
     a.rel = 'noopener noreferrer';
-    a.download = `${orgName || '꿈빛도서관'}_봉사단_시트백업.xlsx`;
+    a.download = `${safeOrgFile}_봉사단_시트백업.xlsx`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     showToast(`📥 [${orgName || '꿈빛도서관'}] 전체 스프레드시트 엑셀 백업 다운로드가 시작되었습니다.`);
   } catch (err) {
     console.error('downloadCurrentSheetAsExcel error:', err);
-    showToast('⚠️ 엑셀 백업 다운로드를 시작하지 못했습니다.');
+    showToast('⚠️ 시트 엑셀 백업 다운로드 중 오류가 발생했습니다.');
   }
 }
 
+// 연동 해제 확인 모달 열기 (index.html [스프레드시트 연동 해제] 버튼 연결)
 function disconnectCurrentGoogleSheet() {
-  if (!_getSyncActiveGasUrl() && !connectedSheetUrl) {
-    showToast('현재 연결된 구글 시트가 없습니다.');
+  if (typeof isAdminLoggedIn !== 'undefined' && !isAdminLoggedIn) {
+    if (typeof openModal === 'function') openModal('adminLoginModal');
     return;
   }
-  if (typeof openModal === 'function') openModal('disconnectModal');
+  const activeUrl = _getSyncActiveGasUrl();
+  if (!activeUrl && !connectedSheetUrl && !connectedSheetId) {
+    showToast('현재 연동된 구글 스프레드시트가 없습니다.');
+    return;
+  }
+  if (typeof openModal === 'function') {
+    openModal('disconnectModal');
+  }
 }
 
-// [리포트 2번 해결] 연동 해제 시 토큰·관리자 상태·dirty 플래그·이전 학교 캐시·대기 큐 일괄 정리
+// 연동 해제 실행: 세션/캐시/dirty 정리 및 비동기 history.back() 토스트 덮어쓰기 차단
 function executeDisconnectConfirmed() {
-  if (typeof closeModal === 'function') closeModal('disconnectModal');
+  try {
+    // closeModal('disconnectModal', false)로 비동기 popstate를 차단하고, 직후 고아 modal 항목을 치환하기 위해 확인
+    let hadDisconnectModalHistory = false;
+    try {
+      hadDisconnectModalHistory = !!(
+        history.state &&
+        history.state.appPage === 'modal' &&
+        history.state.modalId === 'disconnectModal'
+      );
+    } catch (e) {
+      hadDisconnectModalHistory = false;
+    }
 
-  const prevUrl = _getSyncActiveGasUrl();
-  const prevToken = (typeof getAdminToken === 'function') ? getAdminToken() : '';
+    if (typeof closeModal === 'function') closeModal('disconnectModal', false);
 
-  // state-utils.js showToast 필터에 걸리지 않도록 isAdminLoggedIn 해제 전에 안내 토스트 출력
-  showToast('🔌 구글 스프레드시트 연동이 해제되었습니다. 원본 시트는 드라이브에 안전하게 보존되었습니다.');
-
-  if (prevUrl && prevToken && typeof adminLogoutViaGas === 'function') {
-    adminLogoutViaGas(prevUrl, prevToken);
-  }
-  if (typeof clearAdminToken === 'function') clearAdminToken();
-  if (typeof clearLegacyStoredPassword === 'function') clearLegacyStoredPassword();
-
-  // 진행 중인 이전 시트 GET/POST 응답 무효화
-  window._gasFetchSeq = (window._gasFetchSeq || 0) + 1;
-  window._pendingAttendanceInFlight = {};
-
-  // lib_last_gas_url은 유지하여 추후 다른 학교 ?lib=... 링크 진입 시 학교 전환 감지가 작동하도록 보장
-  gasApiUrl = '';
-  connectedSheetUrl = '';
-  connectedSheetId = '';
-  safeStorage.removeItem('lib_gas_url');
-  safeStorage.removeItem('lib_connected_sheet_url');
-  safeStorage.removeItem('lib_connected_sheet_id');
-
-  _clearAllSettingsDirtyFlags();
-
-  if (typeof clearPendingSyncQueues === 'function') {
-    clearPendingSyncQueues();
-  } else {
-    safeStorage.removeItem('lib_pending_overrides');
-    safeStorage.removeItem('lib_pending_attendance');
-    window._latestServerOverrides = null;
-    window._sosMemoryGuard = {};
-    window._sosCacheMemory = {};
-    window._knownSubstitutes = {};
-    window._sosBootSyncedOnce = false;
-    if (typeof renderSosFloatingBanner === 'function') renderSosFloatingBanner();
-  }
-
-  _clearLocalSchoolDataCaches();
-  _resetAdminSessionUIState(true);
-
-  const inEl = document.getElementById('cfgGasUrlInput');
-  if (inEl) inEl.value = '';
-  const shareInput = document.getElementById('dedicatedShareUrlInput');
-  if (shareInput) shareInput.value = '';
-
-  const statusBadge = document.getElementById('sheetConnectionStatusBadge');
-  if (statusBadge) {
-    statusBadge.textContent = '미연동';
-    statusBadge.className = 'text-[11px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-500';
-  }
-
-  updateConnectedSheetUI();
-  if (typeof updateDynamicPwaManifest === 'function') updateDynamicPwaManifest();
-  if (typeof renderAllViews === 'function') renderAllViews();
-}
-
-// [리포트 2번 해결] 최초 연동·재연동·타 학교 전환 시 서버 재인증 유도 및 세션/dirty 완전 정리
-function saveGasUrlFromSettings() {
-  const inEl = document.getElementById('cfgGasUrlInput');
-  const val = inEl ? inEl.value.trim() : '';
-  if (!val) {
-    showToast('Apps Script 웹 앱 URL을 입력해 주세요.');
-    return;
-  }
-  const isValidUrl = (typeof isValidGasUrl === 'function')
-    ? isValidGasUrl(val)
-    : /^https:\/\/script\.google\.com\//i.test(val);
-  if (!isValidUrl) {
-    showToast('⚠️ 올바른 Google Apps Script 웹 앱 URL(https://script.google.com/...)을 입력해 주세요.');
-    return;
-  }
-
-  const prevActiveUrl = String(_getSyncActiveGasUrl() || safeStorage.getItem('lib_gas_url') || '').trim();
-  const prevLastUrl = String(safeStorage.getItem('lib_last_gas_url') || '').trim();
-  const prevComparable = _normalizeSyncGasUrlKey(prevActiveUrl || prevLastUrl);
-  const nextNormalized = _normalizeSyncGasUrlKey(val);
-  const isDifferentSchool = !!(prevComparable && prevComparable !== nextNormalized);
-  const wasDisconnected = !_normalizeSyncGasUrlKey(prevActiveUrl);
-  const hadAdminSession = (typeof isAdminLoggedIn !== 'undefined' && !!isAdminLoggedIn) ||
-    ((typeof hasValidAdminToken === 'function') && hasValidAdminToken());
-
-  // 진행 중인 이전 시트 응답 무효화
-  window._gasFetchSeq = (window._gasFetchSeq || 0) + 1;
-  window._pendingAttendanceInFlight = {};
-
-  if (isDifferentSchool || wasDisconnected) {
+    const prevUrl = _getSyncActiveGasUrl();
     const prevToken = (typeof getAdminToken === 'function') ? getAdminToken() : '';
-    if (prevActiveUrl && prevToken && typeof adminLogoutViaGas === 'function') {
-      adminLogoutViaGas(prevActiveUrl, prevToken);
+
+    // state-utils.js showToast 필터에 걸리지 않도록 isAdminLoggedIn 해제 전에 안내 토스트 출력
+    showToast('🔌 구글 스프레드시트 연동이 해제되었습니다. 원본 시트는 드라이브에 안전하게 보존되었습니다.');
+
+    if (prevUrl && prevToken && typeof adminLogoutViaGas === 'function') {
+      adminLogoutViaGas(prevUrl, prevToken);
     }
     if (typeof clearAdminToken === 'function') clearAdminToken();
     if (typeof clearLegacyStoredPassword === 'function') clearLegacyStoredPassword();
 
+    // 진행 중인 이전 시트 GET/POST 응답 무효화
+    window._gasFetchSeq = (window._gasFetchSeq || 0) + 1;
+    window._pendingAttendanceInFlight = {};
+
+    // lib_last_gas_url은 유지하여 추후 다른 학교 ?lib=... 링크 진입 시 학교 전환 감지가 작동하도록 보장
+    gasApiUrl = '';
+    connectedSheetUrl = '';
+    connectedSheetId = '';
+    safeStorage.removeItem('lib_gas_url');
+    safeStorage.removeItem('lib_connected_sheet_url');
+    safeStorage.removeItem('lib_connected_sheet_id');
+
+    const gasIn = document.getElementById('cfgGasUrlInput');
+    if (gasIn) gasIn.value = '';
+
     _clearAllSettingsDirtyFlags();
 
-    if (isDifferentSchool) {
-      if (typeof resetSchoolContextForSwitch === 'function') resetSchoolContextForSwitch();
-      else if (typeof clearPendingSyncQueues === 'function') clearPendingSyncQueues();
-    } else if (typeof clearPendingSyncQueues === 'function') {
+    if (typeof clearPendingSyncQueues === 'function') {
       clearPendingSyncQueues();
+    } else {
+      safeStorage.removeItem('lib_pending_overrides');
+      safeStorage.removeItem('lib_pending_attendance');
+      window._latestServerOverrides = null;
+      window._sosMemoryGuard = {};
+      window._sosCacheMemory = {};
+      window._knownSubstitutes = {};
+      window._sosBootSyncedOnce = false;
+      if (typeof renderSosFloatingBanner === 'function') renderSosFloatingBanner();
     }
 
-    // 로컬 관리자 세션 또는 이전 학교 토큰 세션을 안전하게 종료하고 today 탭으로 복귀
+    _clearLocalSchoolDataCaches();
     _resetAdminSessionUIState(true);
-  } else if (hadAdminSession && (typeof hasValidAdminToken !== 'function' || !hasValidAdminToken())) {
-    // 같은 URL이라도 토큰이 없으면 불일치 관리자 상태를 정리
-    _resetAdminSessionUIState(true);
-  }
-
-  gasApiUrl = val;
-  safeStorage.setItem('lib_gas_url', gasApiUrl);
-  safeStorage.setItem('lib_last_gas_url', gasApiUrl);
-  if (inEl) inEl.value = gasApiUrl;
-  if (typeof updateDynamicPwaManifest === 'function') updateDynamicPwaManifest();
-
-  if (isDifferentSchool) {
+    updateConnectedSheetUI();
+    if (typeof updateDynamicPwaManifest === 'function') updateDynamicPwaManifest();
     if (typeof renderAllViews === 'function') renderAllViews();
-    // showToast()의 비관리자 키워드 필터를 피하기 위해 명확한 안내 문구 사용
-    showToast('🔄 다른 학교 시트로 전환되어 이전 캐시·대기 큐·세션을 초기화했습니다. 관리자 계정으로 다시 로그인해 주세요.');
-    if (hadAdminSession && typeof openModal === 'function') {
-      openModal('adminLoginModal');
-    }
-  } else if (wasDisconnected) {
-    if (typeof renderAllViews === 'function') renderAllViews();
-    showToast('🔗 시트 주소가 저장되었습니다. 보안을 위해 시트 관리자 계정으로 다시 로그인해 주세요.');
-    if (hadAdminSession && typeof openModal === 'function') {
-      openModal('adminLoginModal');
-    }
-  } else if (hadAdminSession && (typeof hasValidAdminToken !== 'function' || !hasValidAdminToken())) {
-    showToast('🔐 보안을 위해 시트 관리자 계정으로 다시 로그인해 주세요.');
-    if (typeof openModal === 'function') openModal('adminLoginModal');
-  }
 
-  fetchGasData(false);
+    // 닫힌 disconnectModal이 남긴 고아 modal 히스토리 항목을 현재 탭 상태로 안전하게 치환 (URL 쿼리는 보존)
+    if (hadDisconnectModalHistory) {
+      const nextTab = (typeof currentActiveTab !== 'undefined' && currentActiveTab) ? currentActiveTab : 'today';
+      try {
+        history.replaceState({ appPage: 'main', tab: nextTab }, document.title);
+      } catch (e) {}
+    }
+  } catch (err) {
+    console.error('executeDisconnectConfirmed error:', err);
+    showToast('⚠️ 시트 연동 해제 처리 중 오류가 발생했습니다.');
+  }
+}
+
+// Apps Script 웹 앱 URL 저장 및 최초 연결·재연결·타 학교 전환 처리 (index.html [연동 저장] 버튼 연결)
+function saveGasUrlFromSettings() {
+  try {
+    if (typeof isAdminLoggedIn !== 'undefined' && !isAdminLoggedIn) {
+      if (typeof openModal === 'function') openModal('adminLoginModal');
+      return;
+    }
+
+    const inEl = document.getElementById('cfgGasUrlInput');
+    const val = inEl ? inEl.value.trim() : '';
+    if (!val) {
+      showToast('Apps Script 웹 앱 URL을 입력해 주세요.');
+      return;
+    }
+    const isValidUrl = (typeof isValidGasUrl === 'function')
+      ? isValidGasUrl(val)
+      : /^https:\/\/script\.google\.com\//i.test(val);
+    if (!isValidUrl) {
+      showToast('⚠️ 올바른 Google Apps Script 웹 앱 URL(https://script.google.com/...)을 입력해 주세요.');
+      return;
+    }
+
+    const prevActiveUrl = String(_getSyncActiveGasUrl() || safeStorage.getItem('lib_gas_url') || '').trim();
+    const prevLastUrl = String(safeStorage.getItem('lib_last_gas_url') || '').trim();
+    const prevComparable = _normalizeSyncGasUrlKey(prevActiveUrl || prevLastUrl);
+    const nextNormalized = _normalizeSyncGasUrlKey(val);
+    const isDifferentSchool = !!(prevComparable && prevComparable !== nextNormalized);
+    const wasDisconnected = !_normalizeSyncGasUrlKey(prevActiveUrl);
+    const hadAdminSession = (typeof isAdminLoggedIn !== 'undefined' && !!isAdminLoggedIn) ||
+      ((typeof hasValidAdminToken === 'function') && hasValidAdminToken());
+
+    // 진행 중인 이전 시트 응답 무효화
+    window._gasFetchSeq = (window._gasFetchSeq || 0) + 1;
+    window._pendingAttendanceInFlight = {};
+
+    if (isDifferentSchool || wasDisconnected) {
+      const prevToken = (typeof getAdminToken === 'function') ? getAdminToken() : '';
+      if (prevActiveUrl && prevToken && typeof adminLogoutViaGas === 'function') {
+        adminLogoutViaGas(prevActiveUrl, prevToken);
+      }
+      if (typeof clearAdminToken === 'function') clearAdminToken();
+      if (typeof clearLegacyStoredPassword === 'function') clearLegacyStoredPassword();
+
+      _clearAllSettingsDirtyFlags();
+
+      if (isDifferentSchool) {
+        if (typeof resetSchoolContextForSwitch === 'function') resetSchoolContextForSwitch();
+        else if (typeof clearPendingSyncQueues === 'function') clearPendingSyncQueues();
+      } else if (typeof clearPendingSyncQueues === 'function') {
+        clearPendingSyncQueues();
+      }
+
+      // 로컬 관리자 세션 또는 이전 학교 토큰 세션을 안전하게 종료하고 today 탭으로 복귀
+      _resetAdminSessionUIState(true);
+    } else if (hadAdminSession && (typeof hasValidAdminToken !== 'function' || !hasValidAdminToken())) {
+      // 같은 URL이라도 토큰이 없으면 불일치 관리자 상태를 정리
+      _resetAdminSessionUIState(true);
+    }
+
+    gasApiUrl = val;
+    safeStorage.setItem('lib_gas_url', gasApiUrl);
+    safeStorage.setItem('lib_last_gas_url', gasApiUrl);
+    if (inEl) inEl.value = gasApiUrl;
+    if (typeof updateDynamicPwaManifest === 'function') updateDynamicPwaManifest();
+
+    if (isDifferentSchool) {
+      if (typeof renderAllViews === 'function') renderAllViews();
+      // showToast()의 비관리자 키워드 필터를 피하기 위해 명확한 안내 문구 사용
+      showToast('🔄 다른 학교 시트로 전환되어 이전 캐시·대기 큐·세션을 초기화했습니다. 관리자 계정으로 다시 로그인해 주세요.');
+      if (hadAdminSession && typeof openModal === 'function') {
+        openModal('adminLoginModal');
+      }
+    } else if (wasDisconnected) {
+      if (typeof renderAllViews === 'function') renderAllViews();
+      showToast('🔗 시트 주소가 저장되었습니다. 보안을 위해 시트 관리자 계정으로 다시 로그인해 주세요.');
+      if (hadAdminSession && typeof openModal === 'function') {
+        openModal('adminLoginModal');
+      }
+    } else if (hadAdminSession && (typeof hasValidAdminToken !== 'function' || !hasValidAdminToken())) {
+      showToast('🔐 보안을 위해 시트 관리자 계정으로 다시 로그인해 주세요.');
+      if (typeof openModal === 'function') openModal('adminLoginModal');
+    }
+
+    fetchGasData(false);
+  } catch (err) {
+    console.error('saveGasUrlFromSettings error:', err);
+    showToast('⚠️ 시트 주소 저장 중 오류가 발생했습니다.');
+  }
 }
 
 // -------------------------------------------------------------
@@ -821,6 +880,8 @@ function syncExcelBatchToGas(members, roster) {
       showToast(`⚠️ 엑셀 시트 반영 실패: ${(res && res.data && res.data.message) || '네트워크 상태를 확인해 주세요.'}`);
     }
     return res;
+  }).catch(() => {
+    return { ok: false, data: { status: 'error', code: 'NETWORK_ERROR', message: '네트워크 연결 상태를 확인해 주세요.' }, networkError: true };
   });
 }
 
@@ -878,6 +939,11 @@ function triggerSetupSheetsFromUI() {
       showToast(`⚠️ 탭 구성 실패: ${(res && res.data && res.data.message) || '네트워크 상태를 확인해 주세요.'}`);
     }
     return res;
+  }).catch(() => {
+    if (_isSameSyncGasUrl(_getSyncActiveGasUrl(), reqGasUrl)) {
+      showToast('⚠️ 탭 구성 요청 중 통신 오류가 발생했습니다.');
+    }
+    return { ok: false, data: { status: 'error', code: 'NETWORK_ERROR', message: '네트워크 연결 상태를 확인해 주세요.' }, networkError: true };
   }).finally(() => {
     _isSettingUpSheets = false;
   });
