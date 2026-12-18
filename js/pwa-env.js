@@ -33,9 +33,9 @@ function isValidGasUrl(url) {
   }
 }
 
-// 비교용 URL 정규화 (앞뒤 공백 및 끝 슬래시 제거)
+// 비교용 URL 정규화 (쿼리·해시·앞뒤 공백 및 끝 슬래시 제거)
 function normalizeGasUrlKey(url) {
-  return String(url || '').trim().replace(/\/+$/, '');
+  return String(url || '').split('#')[0].split('?')[0].trim().replace(/\/+$/, '');
 }
 
 // 현재 앱의 절대 기본 URL 반환 (file:// 등 origin이 'null'인 환경 방어)
@@ -59,13 +59,18 @@ function clearPendingSyncQueues() {
   window._sosCacheMemory = {};
   window._knownSubstitutes = {};
   window._sosBootSyncedOnce = false;
+  window._pendingOverridesInFlight = {};
+  window._pendingAttendanceInFlight = {};
   if (typeof renderSosFloatingBanner === 'function') renderSosFloatingBanner();
 }
 
 function resetSchoolContextForSwitch() {
   clearPendingSyncQueues();
 
-  // 이전 학교 캐시·시트 메타데이터·설정·본인 등록 정보 제거 (타 학교 혼입 방지)
+  // 진행 중이던 이전 학교 요청의 지연 응답 무효화
+  window._gasFetchSeq = (window._gasFetchSeq || 0) + 1;
+
+  // 이전 학교 캐시·시트 메타데이터·설정·편집 보호 플래그·본인 등록 정보 제거 (타 학교 혼입 방지)
   const keysToRemove = [
     'lib_connected_sheet_url',
     'lib_connected_sheet_id',
@@ -84,10 +89,29 @@ function resetSchoolContextForSwitch() {
     'lib_cycle_base_date',
     'lib_cycle_base_week',
     'lib_time_slots',
+    'lib_time_slots_dirty',
+    'lib_basic_settings_dirty',
     'lib_my_name',
     'lib_my_phone_last4'
   ];
   keysToRemove.forEach(k => safeStorage.removeItem(k));
+
+  // 이전 학교의 시간대·기본 설정 dirty 보호 플래그(메모리 포함) 일괄 해제
+  if (typeof clearTimeSlotsDirty === 'function') {
+    clearTimeSlotsDirty();
+  } else {
+    window._timeSlotsDirty = false;
+    window._timeSlotsDirtyAt = 0;
+    window._timeSlotsDirtySig = '';
+  }
+  if (typeof clearBasicSettingsDirty === 'function') {
+    clearBasicSettingsDirty();
+  } else {
+    window._basicSettingsEditingDirty = false;
+    window._basicSettingsPendingDirty = false;
+    window._basicSettingsPendingDirtyAt = 0;
+    window._basicSettingsPendingDirtySig = '';
+  }
 
   // app.js의 loadStoredCache() 이후 호출되므로 전역 메모리 상태도 즉시 기본값으로 초기화
   if (typeof connectedSheetUrl !== 'undefined') connectedSheetUrl = '';
