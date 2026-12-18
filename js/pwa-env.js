@@ -166,7 +166,7 @@ function resetSchoolContextForSwitch() {
   if (typeof orgName !== 'undefined') orgName = '꿈빛도서관';
   if (typeof adminName !== 'undefined') adminName = '사서교사';
   if (typeof adminId !== 'undefined') adminId = 'admin';
-  if (typeof adminPw !== 'undefined') adminPw = 'admin1234';
+  if (typeof adminPw !== 'undefined') adminPw = '3117';
   if (typeof isAdminLoggedIn !== 'undefined') isAdminLoggedIn = false;
   if (typeof cycleType !== 'undefined') cycleType = '2주';
   if (typeof slotCapacity !== 'undefined') slotCapacity = 2;
