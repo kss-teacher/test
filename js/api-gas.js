@@ -333,7 +333,7 @@ function buildGasBackendCode() {
     "    expiresInSec: issued.expiresInSec,",
     "    adminName: sheetName,",
     "    adminId: sheetId,",
-    "    mustChangeDefaultPassword: (sheetPw === 'admin1234'),",
+    "    mustChangeDefaultPassword: (sheetPw === '3117'),",
     "    spreadsheetUrl: ss.getUrl(),",
     "    spreadsheetId: ss.getId()",
     "  };",
