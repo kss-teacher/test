@@ -1,6 +1,6 @@
 // =============================================================
 // [PWA 자가치유(Auto-Healing), 설치 배너, 환경 감지 및 히스토리 제어]
-// 1-5단계 전체 수정본 (생략 없음 · final_critical_audit.md 1번 마무리)
+// 3-1단계 전체 수정본 (생략 없음 · final_critical_audit.md 3번 반영)
 // 의존성: js/state-utils.js(safeStorage, showToast, openModal, closeModal,
 //                           GGUMBIT_MODAL_IDS, consumeSuppressedCloseModalPopstate),
 //         js/api-gas-core.js(getAdminToken, clearAdminToken, adminLogoutViaGas - 런타임 호출),
@@ -9,15 +9,14 @@
 //         js/views-roster-profile.js(updateUserBadgeUI - 런타임 호출),
 //         js/app.js(showTab - 런타임 호출)
 //
-// [1-5단계 반영 사항]
-// 1. initNavigationHistory() popstate 핸들러에 consumeSuppressedCloseModalPopstate()
-//    및 GGUMBIT_MODAL_IDS(미로드 폴백 포함) 연동 -> closeModal() 자체 history.back() 충돌 차단
-// 2. initUrlParameters() / initNavigationHistory()에서 빈 history.state({}) 잔류 보정
-// 3. resetSchoolContextForSwitch() 단독 호출 대비 이전 학교 토큰 폐기(adminLogoutViaGas)
-//    및 clearAdminToken() 안전 방어 추가
-// 4. 리스너 중복 바인딩 방지 및 userChoice 예외 방어 추가
-// ※ 참고: ③번 iOS ?lib=... 쿼리 유지는 연동 해제/학교 전환 시 재연결 방지를 위해
-//         js/api-gas-sync.js와 짝으로 별도 단계에서 반영합니다.
+// [3-1단계 반영 사항]
+// 1. ③번 해결: initUrlParameters()에서 유효한 ?lib=... 쿼리를 제거하지 않고 유지/정규화하여
+//    iOS Safari [홈 화면에 추가] 및 브라우저 북마크 실행 시 시트 연동 유실 원천 차단
+// 2. 공용 URL 쿼리 헬퍼 추가: encodeLibParam(), clearSchoolUrlQuery(), syncBrowserUrlWithGas()
+//    (3-2단계 js/api-gas-sync.js의 executeDisconnectConfirmed / saveGasUrlFromSettings 연동용)
+// 3. 파라미터 없이 접속해도 기존 연동 시트가 있으면 ?lib=...를 주소창에 반영하고,
+//    동일 학교 재방문 시 불필요한 연결 토스트 반복 출력 방지
+// 4. 비관리자 토스트 필터('동기화')에 가려지던 자동 연결 안내 문구 개선 및 iPadOS 13+ 감지 보강
 // =============================================================
 
 let deferredInstallPrompt = null;
@@ -30,15 +29,21 @@ let _currentManifestJson = '';
 // 1. 실행 환경 감지 및 Apps Script URL 검증/정규화
 // -------------------------------------------------------------
 function isKakaoTalkBrowser() {
-  return /KAKAOTALK/i.test(navigator.userAgent);
+  return /KAKAOTALK/i.test(navigator.userAgent || '');
 }
 
 function isIosDevice() {
-  return /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
+  const ua = navigator.userAgent || '';
+  const isClassicIos = /iPad|iPhone|iPod/.test(ua);
+  const isIpadOs = /Macintosh/.test(ua) && Number(navigator.maxTouchPoints || 0) > 1;
+  return (isClassicIos || isIpadOs) && !window.MSStream;
 }
 
 function isStandaloneApp() {
-  return (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || (window.navigator.standalone === true);
+  return (
+    (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+    window.navigator.standalone === true
+  );
 }
 
 // Apps Script 웹 앱 URL 유효성 검증 (공백·비정상 프로토콜·도메인 위장 차단)
@@ -209,17 +214,19 @@ function updateDynamicPwaManifest() {
   const manifestEl = document.getElementById('pwaManifestLink');
   if (!manifestEl) return;
 
-  const currentGas = String((typeof gasApiUrl !== 'undefined' && gasApiUrl) || safeStorage.getItem('lib_gas_url') || '').trim();
+  const currentGas = String(
+    (typeof gasApiUrl !== 'undefined' && gasApiUrl) ||
+    safeStorage.getItem('lib_gas_url') ||
+    ''
+  ).trim();
   const baseUrl = getAppBaseUrl();
   const scopeUrl = baseUrl ? baseUrl.replace(/[^/]*$/, '') : '';
 
   let targetStartUrl = baseUrl || '.';
   if (isValidGasUrl(currentGas)) {
-    try {
-      const encodedLib = encodeURIComponent(btoa(currentGas));
+    const encodedLib = encodeLibParam(currentGas);
+    if (encodedLib) {
       targetStartUrl = baseUrl ? `${baseUrl}?lib=${encodedLib}` : `./?lib=${encodedLib}`;
-    } catch (e) {
-      targetStartUrl = baseUrl || '.';
     }
   }
 
@@ -284,8 +291,21 @@ function updateDynamicPwaManifest() {
 }
 
 // -------------------------------------------------------------
-// 4. URL 파라미터(?lib=...) 자동 감지, 시트 키 복원 및 학교 전환 보호
+// 4. URL 파라미터(?lib=...) 인코딩·디코딩·유지·해제 및 학교 전환 보호
 // -------------------------------------------------------------
+
+// GAS 웹 앱 URL을 URL 안전한 ?lib= 쿼리 값(URI 인코딩된 Base64)으로 변환
+function encodeLibParam(url) {
+  const trimmed = String(url || '').trim();
+  if (!isValidGasUrl(trimmed)) return '';
+  try {
+    return encodeURIComponent(btoa(trimmed));
+  } catch (e) {
+    return '';
+  }
+}
+
+// ?lib= / ?gas= 파라미터를 원본 https:// URL로 복원
 function decodeLibParam(param) {
   const raw = String(param || '').trim();
   if (!raw) return '';
@@ -311,14 +331,100 @@ function decodeLibParam(param) {
   return '';
 }
 
+// history.replaceState 호출 시 기존 appPage/tab/modalId 상태를 손실 없이 보존
+function _getPreservedHistoryState() {
+  try {
+    if (window.history.state && window.history.state.appPage) {
+      return window.history.state;
+    }
+  } catch (e) {}
+  return {
+    appPage: 'main',
+    tab: (typeof currentActiveTab !== 'undefined' && currentActiveTab) ? currentActiveTab : 'today'
+  };
+}
+
+// 주소창에서 학교 연동 쿼리(?lib=, ?gas=)만 안전하게 제거 (다른 파라미터·해시·히스토리 상태 보존)
+// - 연동 해제(executeDisconnectConfirmed) 시 { force: true }로 호출해 새로고침 자동 재연결 방지
+function clearSchoolUrlQuery(options = {}) {
+  try {
+    if (!options.force && isKakaoTalkBrowser()) return;
+    if (!window.location.origin || window.location.origin === 'null') return;
+    if (!window.location.search) return;
+
+    const baseUrl = getAppBaseUrl();
+    if (!baseUrl) return;
+
+    const existingParams = new URLSearchParams(window.location.search);
+    if (!existingParams.has('lib') && !existingParams.has('gas')) return;
+
+    const remainingParts = [];
+    existingParams.forEach((value, key) => {
+      if (key !== 'lib' && key !== 'gas') {
+        remainingParts.push(`${encodeURIComponent(key)}=${encodeURIComponent(value)}`);
+      }
+    });
+
+    const hashPart = window.location.hash || '';
+    const nextUrl = remainingParts.length > 0
+      ? `${baseUrl}?${remainingParts.join('&')}${hashPart}`
+      : `${baseUrl}${hashPart}`;
+
+    if (nextUrl !== window.location.href) {
+      window.history.replaceState(_getPreservedHistoryState(), document.title, nextUrl);
+    }
+  } catch (e) {}
+}
+
+// 주소창에 현재 학교의 정규 ?lib=... 쿼리를 유지/갱신 (iOS 홈 화면 추가·북마크 연동 유실 방지)
+// - saveGasUrlFromSettings() 등 명시적 변경 시 { force: true, clearWhenInvalid: true }로 호출 가능
+function syncBrowserUrlWithGas(gasUrl, options = {}) {
+  try {
+    if (!options.force && isKakaoTalkBrowser()) return;
+    if (!window.location.origin || window.location.origin === 'null') return;
+
+    const cleanGas = String(gasUrl || '').trim();
+    if (!isValidGasUrl(cleanGas)) {
+      if (options.clearWhenInvalid) clearSchoolUrlQuery(options);
+      return;
+    }
+
+    const encodedLib = encodeLibParam(cleanGas);
+    if (!encodedLib) return;
+
+    const baseUrl = getAppBaseUrl();
+    if (!baseUrl) return;
+
+    const existingParams = new URLSearchParams(window.location.search || '');
+    const nextParts = [];
+    existingParams.forEach((value, key) => {
+      if (key !== 'lib' && key !== 'gas') {
+        nextParts.push(`${encodeURIComponent(key)}=${encodeURIComponent(value)}`);
+      }
+    });
+    nextParts.push(`lib=${encodedLib}`);
+
+    const hashPart = window.location.hash || '';
+    const nextUrl = `${baseUrl}?${nextParts.join('&')}${hashPart}`;
+    if (nextUrl !== window.location.href) {
+      window.history.replaceState(_getPreservedHistoryState(), document.title, nextUrl);
+    }
+  } catch (e) {}
+}
+
 function initUrlParameters() {
   try {
-    const urlParams = new URLSearchParams(window.location.search);
+    const urlParams = new URLSearchParams(window.location.search || '');
     const libParam = urlParams.get('lib') || urlParams.get('gas');
+
     if (libParam && libParam.trim()) {
       const decoded = decodeLibParam(libParam).trim();
       if (isValidGasUrl(decoded)) {
-        const prevActiveUrl = String((typeof gasApiUrl !== 'undefined' && gasApiUrl) || safeStorage.getItem('lib_gas_url') || '').trim();
+        const prevActiveUrl = String(
+          (typeof gasApiUrl !== 'undefined' && gasApiUrl) ||
+          safeStorage.getItem('lib_gas_url') ||
+          ''
+        ).trim();
         const prevLastUrl = String(safeStorage.getItem('lib_last_gas_url') || '').trim();
         const prevComparable = normalizeGasUrlKey(prevActiveUrl || prevLastUrl);
         const nextNormalized = normalizeGasUrlKey(decoded);
@@ -339,25 +445,30 @@ function initUrlParameters() {
         const inEl = document.getElementById('cfgGasUrlInput');
         if (inEl) inEl.value = decoded;
 
-        showToast(
-          isDifferentSchool
-            ? '🔄 다른 학교 시트 링크가 감지되어 이전 캐시와 대기 큐를 초기화하고 새로 연결했습니다.'
-            : '🔗 학교 전용 시트 연동 키가 감지되어 자동 동기화되었습니다.'
-        );
+        // iOS Safari 홈 화면 추가 및 북마크 시 연동 키 유실을 막기 위해 ?lib=... 유지/정규화
+        syncBrowserUrlWithGas(decoded);
+
+        // 동일 학교 재방문(홈 화면 앱 실행 등) 시에는 매번 연결 토스트를 띄우지 않음
+        if (isDifferentSchool) {
+          showToast('🔄 다른 학교 시트 링크가 감지되어 이전 캐시와 대기 큐를 초기화하고 새로 연결했습니다.');
+        } else if (wasDisconnected) {
+          showToast('🔗 학교 전용 시트 연동 키가 감지되어 자동 적용되었습니다.');
+        }
       } else {
+        // 유효하지 않은 파라미터는 제거해 새로고침마다 오류 토스트가 반복되지 않도록 정리
+        clearSchoolUrlQuery();
         showToast('⚠️ 유효하지 않은 학교 시트 연동 링크입니다. URL을 확인해 주세요.');
       }
-    }
-
-    // 카카오톡 내부 브라우저는 외부 브라우저 전환 시 파라미터 유실을 막기 위해 쿼리 유지
-    // (기존 appPage state가 덮어써지지 않도록 보존하며 정리)
-    // ※ iOS Safari 홈 화면 추가용 ?lib=... 유지는 api-gas-sync.js 쿼리 정리와 함께 ③번 단계에서 전환
-    if (!isKakaoTalkBrowser() && window.location.search && window.location.origin && window.location.origin !== 'null') {
-      const cleanUrl = window.location.origin + window.location.pathname;
-      const nextState = (window.history.state && window.history.state.appPage)
-        ? window.history.state
-        : { appPage: 'main', tab: (typeof currentActiveTab !== 'undefined' && currentActiveTab) ? currentActiveTab : 'today' };
-      window.history.replaceState(nextState, document.title, cleanUrl);
+    } else {
+      // 파라미터 없이 접속해도 기존 연동 시트가 있다면 ?lib=...를 주소창에 반영해 iOS 홈 화면 추가 보호
+      const existingGasUrl = String(
+        (typeof gasApiUrl !== 'undefined' && gasApiUrl) ||
+        safeStorage.getItem('lib_gas_url') ||
+        ''
+      ).trim();
+      if (isValidGasUrl(existingGasUrl)) {
+        syncBrowserUrlWithGas(existingGasUrl);
+      }
     }
   } catch (e) {}
 
@@ -380,7 +491,7 @@ function _getNavModalIdList() {
 
 function initNavigationHistory() {
   try {
-    // history.state가 없거나 빈 객체({})인 경우 기본 메인 탭 상태로 정규화
+    // history.state가 없거나 빈 객체({})인 경우 기본 메인 탭 상태로 정규화 (URL 쿼리 보존)
     if (!history.state || !history.state.appPage) {
       const initialTab = (typeof currentActiveTab !== 'undefined' && currentActiveTab) ? currentActiveTab : 'today';
       history.replaceState({ appPage: 'main', tab: initialTab }, document.title);
