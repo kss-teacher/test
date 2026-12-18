@@ -1,5 +1,6 @@
 // =============================================================
 // [구글 Apps Script 백엔드 코드(Code.gs) 생성기 v2.0 - 3/3]
+// 4단계 전체 수정본 (생략 없음 · final_critical_audit.md 4번 반영)
 // 분할 출처: js/api-gas.js (수정 B안 1-3단계)
 // 역할 분리:
 //   - 1/3 js/api-gas-core.js : 세션 토큰, JSON POST 레이어, 인증/대타/시간대 API 래퍼
@@ -8,10 +9,19 @@
 // 로드 순서: js/api-gas-core.js, js/api-gas-sync.js 이후 로드 (런타임 클릭 시 호출)
 // 의존성: js/state-utils.js(showToast), js/share-print.js(copyTextToClipboard - 선택)
 //
-// [1-3단계 주요 반영 사항 (current_critical_audit.md 3번)]
-// - Code.gs saveAttendance_()에서 slotKey(YYYY-MM-DD_HH:mm_역할) 파싱 후
-//   달력 유효성(isValidDateStr_)과 일자·시간·역할 일치 여부를 서버에서 강제 검증
-// - 비관리자 요청 시 slotKey 날짜 === KST 당일 검증 및 공석/교체 배정 슬롯 오출석 차단
+// [누적 반영 사항 요약]
+// 1. current_critical_audit.md 3번:
+//    saveAttendance_()에서 slotKey(YYYY-MM-DD_HH:mm_역할) 파싱 후 달력 유효성 및
+//    요청 본문의 일자·시간·역할 일치 여부를 서버에서 강제 검증 (비관리자 당일/공석/교체 방어)
+// 2. final_critical_audit.md 4번 (4단계):
+//    - saveAttendance_(): 출석 기록 A:G(G열 수정시각 포함) 전체에 텍스트 서식('@') 고정
+//      -> 비-KST(UTC 등) 기본 구글 시트에서 9시간 타임존 오차가 발생하는 현상 원천 차단
+//    - setOverride_()/applySos_()/applySubstitute_()/requestSubstitute_():
+//      대타 및 긴급구인 A:F(F열 수정시각 포함)에도 텍스트 서식('@') 고정
+//    - parseUpdatedAtMs_(): 기존에 Date 객체로 저장된 비-KST 시트 레거시 행도
+//      스프레드시트 시간대(ssTz) 기준으로 벽시계 시각을 복원해 KST epoch ms로 계산
+//    - applySos_()/applySubstitute_()/requestSubstitute_():
+//      2단계 js/sos-engine.js와 일치하도록 지난 날짜(skDate < todayKst) 요청 서버 차단
 // =============================================================
 
 // -------------------------------------------------------------
@@ -27,6 +37,7 @@ function buildGasBackendCode() {
     "//            4) saveTimeSlots 분리 (saveSystemConfig는 B3:B5 미침범)",
     "//            5) resetNewSemester clearContent 교체 (틀고정 예외 방지)",
     "//            6) 출석 기록 수정시각(updatedAtMs), slotKey 일치 및 이름/날짜 충돌 방지",
+    "//            7) 수정시각(출석 G열·대타 F열) 텍스트 서식('@') 고정 및 지난 날짜 요청 차단",
     "// [교체 안내] 기존 시트 백업 후 새 배포(액세스: 모든 사용자)로 반영하세요.",
     "//            (비밀번호 분실 시 시트 '시스템 설정' 탭 B5에서 직접 확인/수정)",
     "// =============================================================",
@@ -358,8 +369,27 @@ function buildGasBackendCode() {
     "  return dt.getUTCFullYear() === y && (dt.getUTCMonth() + 1) === m && dt.getUTCDate() === d;",
     "}",
     "",
-    "function parseUpdatedAtMs_(val) {",
-    "  if (val instanceof Date && !isNaN(val.getTime())) return val.getTime();",
+    "// 슬롯키(YYYY-MM-DD_HH:mm_역할)의 일자가 KST 오늘 이전인지 확인 (지난 날짜 지원/요청 방어)",
+    "function isPastSlotDate_(slotKey) {",
+    "  var skDate = String(String(slotKey || '').split('_')[0] || '').trim();",
+    "  if (!isValidDateStr_(skDate)) return false;",
+    "  var todayKst = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd');",
+    "  return skDate < todayKst;",
+    "}",
+    "",
+    "// 수정시각 문자열/Date를 KST epoch ms로 안전 변환 (비-KST 시트의 레거시 Date 오차 보정)",
+    "function parseUpdatedAtMs_(val, sheetTz) {",
+    "  if (val instanceof Date && !isNaN(val.getTime())) {",
+    "    try {",
+    "      var tz = sheetTz || '';",
+    "      if (tz && tz !== TZ) {",
+    "        var wallStr = Utilities.formatDate(val, tz, 'yyyy-MM-dd HH:mm:ss');",
+    "        var kstDate = Utilities.parseDate(wallStr, TZ, 'yyyy-MM-dd HH:mm:ss');",
+    "        if (kstDate) return kstDate.getTime();",
+    "      }",
+    "    } catch (e) {}",
+    "    return val.getTime();",
+    "  }",
     "  var s = String(val === null || val === undefined ? '' : val).trim();",
     "  if (!s) return 0;",
     "  try {",
@@ -426,6 +456,7 @@ function buildGasBackendCode() {
     "",
     "function buildSystemData_(isAdmin) {",
     "  var ss = SpreadsheetApp.getActiveSpreadsheet();",
+    "  var ssTz = ss.getSpreadsheetTimeZone();",
     "  ensureStandardSheets_(2);",
     "  var cfgSh = ss.getSheetByName(SHEET_CONFIG);",
     "  var vals = cfgSh.getRange('B2:B12').getValues();",
@@ -506,7 +537,7 @@ function buildGasBackendCode() {
     "      var aRole = String(aRows[ai][3] || '1').trim();",
     "      var aName = String(aRows[ai][4] || '').trim();",
     "      var aStatus = String(aRows[ai][5] || 'X').trim().toUpperCase() === 'O' ? 'O' : 'X';",
-    "      var aUpdatedAtMs = parseUpdatedAtMs_(aRows[ai][6]);",
+    "      var aUpdatedAtMs = parseUpdatedAtMs_(aRows[ai][6], ssTz);",
     "      var aRec = { slotKey: aKey, date: aDate, time: aTime, roleIdx: aRole, name: aName, status: aStatus, updatedAtMs: aUpdatedAtMs };",
     "      attendance[aKey] = aRec;",
     "      if (aName && aName !== '공석' && aDate && aTime) {",
@@ -701,8 +732,9 @@ function buildGasBackendCode() {
     "  }",
     "  var nowStr = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd HH:mm:ss');",
     "  var rowVals = [sk, st, String(data.requester || '').trim(), String(data.substitute || '').trim(), String(data.reason || '').trim(), nowStr];",
-    "  if (rowIdx > 0) sh.getRange(rowIdx, 1, 1, 6).setValues([rowVals]);",
-    "  else sh.appendRow(rowVals);",
+    "  var targetRow = rowIdx > 0 ? rowIdx : (sh.getLastRow() + 1);",
+    "  // A:F 전체 텍스트 서식('@') 고정으로 비-KST 시트의 F열(수정시각) 자동 변환 차단",
+    "  sh.getRange(targetRow, 1, 1, 6).setNumberFormat('@').setValues([rowVals]);",
     "}",
     "",
     "// 비관리자 setOverride 호출의 권한 우회/덮어쓰기 차단",
@@ -727,6 +759,7 @@ function buildGasBackendCode() {
     "  var sk = String(slotKey || '').trim();",
     "  var applicant = String(applicantName || '').trim();",
     "  if (!sk || !applicant) return { status: 'error', code: 'INVALID_INPUT', message: '지원 정보를 확인해 주세요.' };",
+    "  if (isPastSlotDate_(sk)) return { status: 'error', code: 'PAST_DATE', message: '지난 날짜의 일정에는 지원할 수 없습니다.' };",
     "  var sh = getOrCreateSheet_(SHEET_OVERRIDES, ['슬롯키', '상태', '요청자', '대타', '사유', '수정시각']);",
     "  var rowIdx = findRowByKey_(sh, sk);",
     "  if (rowIdx < 0) return { status: 'error', code: 'ALREADY_CLOSED', message: '마감되었습니다. 지원 감사합니다.' };",
@@ -736,7 +769,7 @@ function buildGasBackendCode() {
     "  }",
     "  var nowStr = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd HH:mm:ss');",
     "  var acc = { status: 'ACCEPTED', requester: String(cur[2] || '공석'), substitute: applicant, reason: '긴급 구인 지원' };",
-    "  sh.getRange(rowIdx, 1, 1, 6).setValues([[sk, acc.status, acc.requester, acc.substitute, acc.reason, nowStr]]);",
+    "  sh.getRange(rowIdx, 1, 1, 6).setNumberFormat('@').setValues([[sk, acc.status, acc.requester, acc.substitute, acc.reason, nowStr]]);",
     "  return { status: 'success', message: '지원 감사합니다. 일정표를 확인해주세요.', record: acc };",
     "}",
     "",
@@ -745,6 +778,7 @@ function buildGasBackendCode() {
     "  var sk = String(slotKey || '').trim();",
     "  var applicant = String(applicantName || '').trim();",
     "  if (!sk || !applicant) return { status: 'error', code: 'INVALID_INPUT', message: '지원 정보를 확인해 주세요.' };",
+    "  if (isPastSlotDate_(sk)) return { status: 'error', code: 'PAST_DATE', message: '지난 날짜의 일정에는 지원할 수 없습니다.' };",
     "  var sh = getOrCreateSheet_(SHEET_OVERRIDES, ['슬롯키', '상태', '요청자', '대타', '사유', '수정시각']);",
     "  var rowIdx = findRowByKey_(sh, sk);",
     "  if (rowIdx < 0) return { status: 'error', code: 'ALREADY_CLOSED', message: '마감되었습니다. 지원 감사합니다.' };",
@@ -761,7 +795,7 @@ function buildGasBackendCode() {
     "  }",
     "  var nowStr = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd HH:mm:ss');",
     "  var acc = { status: 'ACCEPTED', requester: curReq, substitute: applicant, reason: curReason || '대타 지원' };",
-    "  sh.getRange(rowIdx, 1, 1, 6).setValues([[sk, acc.status, acc.requester, acc.substitute, acc.reason, nowStr]]);",
+    "  sh.getRange(rowIdx, 1, 1, 6).setNumberFormat('@').setValues([[sk, acc.status, acc.requester, acc.substitute, acc.reason, nowStr]]);",
     "  return { status: 'success', message: '지원 감사합니다. 일정표를 확인해주세요.', record: acc };",
     "}",
     "",
@@ -770,13 +804,15 @@ function buildGasBackendCode() {
     "  var sk = String(slotKey || '').trim();",
     "  var req = String(requester || '').trim();",
     "  if (!sk || !req) return { status: 'error', code: 'INVALID_INPUT', message: '대타 요청 정보를 확인해 주세요.' };",
+    "  if (isPastSlotDate_(sk)) return { status: 'error', code: 'PAST_DATE', message: '지난 날짜의 일정에는 대타를 요청할 수 없습니다.' };",
     "  var sh = getOrCreateSheet_(SHEET_OVERRIDES, ['슬롯키', '상태', '요청자', '대타', '사유', '수정시각']);",
     "  if (findRowByKey_(sh, sk) > 0) {",
     "    return { status: 'error', code: 'CONFLICT', message: '이미 요청 또는 변경된 일정입니다. 새로고침 후 확인해 주세요.' };",
     "  }",
     "  var nowStr = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd HH:mm:ss');",
     "  var cleanReason = String(reason || '대타 요청').trim();",
-    "  sh.appendRow([sk, 'REQUESTED', req, '', cleanReason, nowStr]);",
+    "  var targetRow = sh.getLastRow() + 1;",
+    "  sh.getRange(targetRow, 1, 1, 6).setNumberFormat('@').setValues([[sk, 'REQUESTED', req, '', cleanReason, nowStr]]);",
     "  return { status: 'success', record: { status: 'REQUESTED', requester: req, substitute: '', reason: cleanReason } };",
     "}",
     "",
@@ -868,14 +904,9 @@ function buildGasBackendCode() {
     "  var nowDate = new Date();",
     "  var nowStr = Utilities.formatDate(nowDate, TZ, 'yyyy-MM-dd HH:mm:ss');",
     "  var vals = [sk, skDate, skTime, skRole, nameStr, statusVal, nowStr];",
-    "  if (rowIdx > 0) {",
-    "    sh.getRange(rowIdx, 2, 1, 2).setNumberFormat('@');",
-    "    sh.getRange(rowIdx, 1, 1, 7).setValues([vals]);",
-    "  } else {",
-    "    var targetRow = sh.getLastRow() + 1;",
-    "    sh.getRange(targetRow, 2, 1, 2).setNumberFormat('@');",
-    "    sh.getRange(targetRow, 1, 1, 7).setValues([vals]);",
-    "  }",
+    "  var targetRow = rowIdx > 0 ? rowIdx : (sh.getLastRow() + 1);",
+    "  // A:G 전체 텍스트 서식('@') 고정 -> B(일자)·C(시간)·G(수정시각) 타임존/숫자 자동 변환 차단",
+    "  sh.getRange(targetRow, 1, 1, 7).setNumberFormat('@').setValues([vals]);",
     "  return { status: 'success', updatedAtMs: nowDate.getTime() };",
     "}",
     "",
