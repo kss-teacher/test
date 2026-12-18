@@ -208,7 +208,7 @@ function loadStoredCache() {
     // v2.0 보안 정책: 과거 로컬스토리지에 저장됐던 평문 비밀번호를 즉시 폐기
     _cleanupLegacyAdminPassword();
     // 미연동 초기 설정 진입용 기본 비밀번호는 메모리에만 유지 (스토리지 미저장)
-    adminPw = 'admin1234';
+    adminPw = '3117';
 
     orgName = String(safeStorage.getItem('lib_org_name') || orgName).trim() || '꿈빛도서관';
     adminName = String(safeStorage.getItem('lib_admin_name') || adminName).trim() || '사서교사';
