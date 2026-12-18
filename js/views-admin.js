@@ -1,6 +1,6 @@
 // =============================================================
 // [관리자 뷰 v2.0: 서버 토큰 인증, 설정 보호, 시간대 단독 저장, 명부/배정/초기화]
-// 선택 보완 전체 수정본 (생략 없음 · final_critical_audit.md 선택 보완 3건 반영)
+// 전체 수정본 (생략 없음 · 초기 관리자 계정 admin / 3117 반영)
 // 의존성: js/state-utils.js(safeStorage, escapeHtml, getKoreaTodayStr, showToast, openModal, closeModal, normalizeTimeStr),
 //         js/api-gas-core.js(adminLoginViaGas, adminLogoutViaGas, clearAdminToken,
 //                            clearLegacyStoredPassword, saveAdminAccountViaGas, postGasJson),
@@ -10,7 +10,7 @@
 //         js/views-roster-profile.js(renderRosterTable, renderMyTab - 런타임 호출),
 //         js/app.js(showTab, renderAllViews - 런타임 호출)
 //
-// [반영된 선택 보완 사항]
+// [반영된 선택 보완 사항 및 변경 내용]
 // 1. handleAdminHeaderButtonClick() 로그아웃 시 clearTimeSlotsDirty() 호출 및
 //    진행 중이던 저장 시퀀스 무효화로 로그아웃 직후 공개 시간대 동기화 보류 방지
 // 2. saveBasicSettingsFromUI()에서 영구 서버 거부(AUTH_REQUIRED·INVALID_INPUT 등) 시
@@ -18,6 +18,7 @@
 // 3. saveTimeSlotsOnlyToGas()가 syncTimeSlotsToGas()의 무조건 clearTimeSlotsDirty()를
 //    거치지 않고 postGasJson()으로 스냅샷을 직접 전송하며, saveSeq 및 시그니처 일치
 //    검증으로 연속 수정 경합·조기 해제·중복 오류 토스트를 원천 차단
+// 4. executeAdminLogin()의 미연동 기본 계정 폴백 및 안내 문구를 admin / 3117로 초기화
 // =============================================================
 
 let scheduleAssignActiveWeek = 1;
@@ -581,7 +582,7 @@ async function executeAdminLogin() {
         if (headerBtnText) headerBtnText.textContent = '로그아웃';
 
         if (res.data.mustChangeDefaultPassword) {
-          showToast('👑 인증 완료! 보안을 위해 [2. 계정 관리]에서 기본 비밀번호(admin1234)를 변경해 주세요.');
+          showToast('👑 인증 완료! 보안을 위해 [2. 계정 관리]에서 기본 비밀번호(3117)를 변경해 주세요.');
         } else {
           showToast('👑 사서 관리자로 인증되었습니다.');
         }
@@ -613,9 +614,9 @@ async function executeAdminLogin() {
     return;
   }
 
-  // Case 2: 시트 미연동 초기 설정 상태 -> 기본 계정으로 [1. 구글 시트 연동] 진입 허용
+  // Case 2: 시트 미연동 초기 설정 상태 -> 기본 계정(admin / 3117)으로 [1. 구글 시트 연동] 진입 허용
   const localId = String(typeof adminId !== 'undefined' && adminId ? adminId : 'admin').trim();
-  const localPw = String(typeof adminPw !== 'undefined' && adminPw ? adminPw : 'admin1234').trim();
+  const localPw = String(typeof adminPw !== 'undefined' && adminPw ? adminPw : '3117').trim();
 
   if (inputId === localId && inputPw === localPw) {
     isAdminLoggedIn = true;
@@ -626,7 +627,7 @@ async function executeAdminLogin() {
     _switchToAdminTabFromLoginModal();
     if (typeof renderAllViews === 'function') renderAllViews();
   } else {
-    showToast('⚠️ 아이디 또는 비밀번호가 올바르지 않습니다. (미연동 초기값: admin / admin1234)');
+    showToast('⚠️ 아이디 또는 비밀번호가 올바르지 않습니다. (미연동 초기값: admin / 3117)');
     if (pwInput) {
       pwInput.value = '';
       pwInput.focus();
