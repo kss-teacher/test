@@ -1,9 +1,23 @@
 // =============================================================
 // [관리자 뷰 v2.0: 서버 토큰 인증, 설정 보호, 시간대 단독 저장, 명부/배정/초기화]
-// 의존성: js/state-utils.js(escapeHtml, getKoreaTodayStr 등),
-//         js/api-gas.js(adminLoginViaGas, adminLogoutViaGas, saveAdminAccountViaGas,
-//                       syncTimeSlotsToGas, postGasJson, syncMembersToGas, syncRosterToGas 등),
-//         js/views-volunteer.js(_escJsAttr)
+// 선택 보완 전체 수정본 (생략 없음 · final_critical_audit.md 선택 보완 3건 반영)
+// 의존성: js/state-utils.js(safeStorage, escapeHtml, getKoreaTodayStr, showToast, openModal, closeModal, normalizeTimeStr),
+//         js/api-gas-core.js(adminLoginViaGas, adminLogoutViaGas, clearAdminToken,
+//                            clearLegacyStoredPassword, saveAdminAccountViaGas, postGasJson),
+//         js/api-gas-sync.js(fetchGasData, syncMembersToGas, syncRosterToGas),
+//         js/views-today.js(_escJsAttr, renderTodaySlots - 런타임 호출),
+//         js/views-calendar.js(renderCalendar - 런타임 호출),
+//         js/views-roster-profile.js(renderRosterTable, renderMyTab - 런타임 호출),
+//         js/app.js(showTab, renderAllViews - 런타임 호출)
+//
+// [반영된 선택 보완 사항]
+// 1. handleAdminHeaderButtonClick() 로그아웃 시 clearTimeSlotsDirty() 호출 및
+//    진행 중이던 저장 시퀀스 무효화로 로그아웃 직후 공개 시간대 동기화 보류 방지
+// 2. saveBasicSettingsFromUI()에서 영구 서버 거부(AUTH_REQUIRED·INVALID_INPUT 등) 시
+//    대기 플래그 해제 및 이전 기본 설정(prevBasicCfg) 롤백 + 서버 재조회 수행
+// 3. saveTimeSlotsOnlyToGas()가 syncTimeSlotsToGas()의 무조건 clearTimeSlotsDirty()를
+//    거치지 않고 postGasJson()으로 스냅샷을 직접 전송하며, saveSeq 및 시그니처 일치
+//    검증으로 연속 수정 경합·조기 해제·중복 오류 토스트를 원천 차단
 // =============================================================
 
 let scheduleAssignActiveWeek = 1;
@@ -62,7 +76,7 @@ function _ensureAdminAccess() {
   return false;
 }
 
-// 시간대 정규화 시그니처 생성 (js/api-gas.js의 normalizedSlots 규칙과 동일)
+// 시간대 정규화 시그니처 생성 (js/api-gas-sync.js의 normalizedSlots 규칙과 동일)
 function getTimeSlotsSignature(slots) {
   if (!Array.isArray(slots)) return '[]';
   const normalized = slots
@@ -105,7 +119,7 @@ function markTimeSlotsDirty() {
   } catch (e) {}
 }
 
-// 시간대 로컬 변경 보호 플래그 해제 (서버 일치 확인·연동 해제·전환 시 호출)
+// 시간대 로컬 변경 보호 플래그 해제 (서버 일치 확인·로그아웃·연동 해제·전환 시 호출)
 function clearTimeSlotsDirty() {
   window._timeSlotsDirty = false;
   window._timeSlotsDirtyAt = 0;
@@ -115,7 +129,7 @@ function clearTimeSlotsDirty() {
   } catch (e) {}
 }
 
-// 폴링 수신 시 로컬 시간대 편집·미반영 변경 보호 여부 판별 (js/api-gas.js 연동)
+// 폴링 수신 시 로컬 시간대 편집·미반영 변경 보호 여부 판별 (js/api-gas-sync.js 연동)
 function isTimeSlotsProtectedFromSync(serverSlots) {
   if (typeof activeEditingSlotId !== 'undefined' && activeEditingSlotId !== null) {
     return true;
@@ -244,6 +258,59 @@ function isBasicSettingsProtectedFromSync(serverCfg) {
   return false;
 }
 
+// [3. 기본 설정] 전역 7개 항목을 safeStorage에 일괄 저장
+function _persistBasicSettingsToStorage() {
+  safeStorage.setItem('lib_org_name', orgName);
+  safeStorage.setItem('lib_cycle_type', cycleType);
+  safeStorage.setItem('lib_slot_capacity', String(slotCapacity));
+  safeStorage.setItem('lib_auto_holidays', String(autoHolidaysClose));
+  safeStorage.setItem('lib_operating_days', JSON.stringify(operatingDays));
+  safeStorage.setItem('lib_cycle_base_date', cycleBaseDate);
+  safeStorage.setItem('lib_cycle_base_week', String(cycleBaseWeek));
+}
+
+// 서버 영구 거부 시 기본 설정을 저장 직전 스냅샷(prevCfg)으로 안전 복원
+function _restoreBasicSettingsState(prevCfg, syncFormDom = true) {
+  if (!prevCfg || typeof prevCfg !== 'object') return;
+  orgName = prevCfg.orgName;
+  cycleType = prevCfg.cycleType;
+  slotCapacity = prevCfg.slotCapacity;
+  autoHolidaysClose = prevCfg.autoHolidaysClose;
+  operatingDays = Array.isArray(prevCfg.operatingDays)
+    ? prevCfg.operatingDays.slice()
+    : ['월', '화', '수', '목', '금'];
+  cycleBaseDate = prevCfg.cycleBaseDate;
+  cycleBaseWeek = prevCfg.cycleBaseWeek;
+
+  _persistBasicSettingsToStorage();
+
+  const topOrg = document.getElementById('topBarOrgName');
+  const covOrg = document.getElementById('coverOrgName');
+  if (topOrg) topOrg.textContent = orgName;
+  if (covOrg) covOrg.textContent = orgName;
+
+  // 사용자가 저장 대기 중 새 값을 직접 편집하기 시작한 경우 입력 폼 DOM은 건드리지 않음
+  if (syncFormDom) {
+    const orgInput = document.getElementById('cfgOrgNameInput');
+    const cycleSelect = document.getElementById('cfgCycleTypeSelect');
+    const capInput = document.getElementById('cfgSlotCapacityInput');
+    const holidayCheck = document.getElementById('cfgAutoHolidaysCheck');
+    const baseDateInput = document.getElementById('cfgCycleBaseDateInput');
+    const baseWeekSelect = document.getElementById('cfgCycleBaseWeekSelect');
+
+    if (orgInput) orgInput.value = orgName;
+    if (cycleSelect) cycleSelect.value = cycleType;
+    if (capInput) capInput.value = String(slotCapacity);
+    if (holidayCheck) holidayCheck.checked = !!autoHolidaysClose;
+    if (baseDateInput) baseDateInput.value = cycleBaseDate;
+    if (baseWeekSelect) baseWeekSelect.value = String(cycleBaseWeek);
+
+    document.querySelectorAll('.cfg-day-check').forEach(cb => {
+      cb.checked = operatingDays.includes(cb.value);
+    });
+  }
+}
+
 // [3. 기본 설정] 입력/체크박스 변경 감지 위임 리스너 (중복 바인딩 방지)
 function _isBasicSettingsFormField(el) {
   if (!el) return false;
@@ -274,13 +341,18 @@ function postSystemConfigToGas(options = {}) {
     cycleBaseDate: cycleBaseDate,
     cycleBaseWeek: cycleBaseWeek,
     slotCapacity: slotCapacity,
-    operatingDays: operatingDays,
+    operatingDays: Array.isArray(operatingDays) ? operatingDays.slice() : [],
     autoHolidaysClose: autoHolidaysClose
   };
 
-  // 인라인 시간대 편집이 열려 있지 않을 때만 시간대를 함께 동기화(선택)
-  if (options.includeTimeSlots && activeEditingSlotId === null && Array.isArray(timeSlots) && timeSlots.length > 0) {
-    payload.timeSlots = timeSlots;
+  // 인라인 시간대 편집이 열려 있지 않을 때만 시간대 스냅샷을 함께 동기화(선택)
+  if (options.includeTimeSlots && activeEditingSlotId === null) {
+    const srcSlots = Array.isArray(options.timeSlotsSnapshot) ? options.timeSlotsSnapshot : timeSlots;
+    if (Array.isArray(srcSlots) && srcSlots.length > 0) {
+      payload.timeSlots = srcSlots
+        .filter(s => s && typeof s === 'object')
+        .map(s => Object.assign({}, s));
+    }
   }
 
   if (typeof postGasJson === 'function') {
@@ -294,7 +366,7 @@ function postSystemConfigToGas(options = {}) {
   });
 }
 
-// 시간대(B12) 단독 저장 래퍼 (api-gas.js syncTimeSlotsToGas 연동 + 실패 시 롤백)
+// 시간대(B12) 단독 저장 (스냅샷·시퀀스·시그니처 일치 검증으로 연속 저장 경합 및 조기 해제 차단)
 function saveTimeSlotsOnlyToGas(nextSlots, prevSlots, successMsg) {
   const reqGasUrl = _getActiveAdminGasUrl();
   if (!reqGasUrl) {
@@ -302,18 +374,34 @@ function saveTimeSlotsOnlyToGas(nextSlots, prevSlots, successMsg) {
     return Promise.resolve({ ok: true, localOnly: true });
   }
 
+  const sentSlots = (Array.isArray(nextSlots) ? nextSlots : [])
+    .filter(s => s && typeof s === 'object')
+    .map(s => Object.assign({}, s));
+  const sentSig = getTimeSlotsSignature(sentSlots);
   const saveSeq = (window._timeSlotsSaveSeq = (window._timeSlotsSaveSeq || 0) + 1);
-  const caller = (typeof syncTimeSlotsToGas === 'function')
-    ? syncTimeSlotsToGas(nextSlots)
-    : ((typeof postGasJson === 'function')
-      ? postGasJson({ action: 'saveTimeSlots', timeSlots: nextSlots }, { url: reqGasUrl, includeAuth: true, keepalive: true })
-      : Promise.resolve({ ok: false, networkError: false, data: { status: 'error', code: 'API_NOT_READY', message: '동기화 모듈이 아직 로드되지 않았습니다.' } }));
+
+  // api-gas-core.js의 syncTimeSlotsToGas()는 응답 도착 즉시 무조건 clearTimeSlotsDirty()를 호출하므로
+  // 연속 저장 경합과 중복 오류 토스트를 막기 위해 postGasJson()으로 직접 전송
+  const caller = (typeof postGasJson === 'function')
+    ? postGasJson(
+      { action: 'saveTimeSlots', timeSlots: sentSlots },
+      { url: reqGasUrl, includeAuth: true, keepalive: true }
+    )
+    : Promise.resolve({
+      ok: false,
+      networkError: false,
+      data: { status: 'error', code: 'API_NOT_READY', message: '동기화 모듈이 아직 로드되지 않았습니다.' }
+    });
 
   return caller.then(res => {
     if (_getActiveAdminGasUrl() !== reqGasUrl) return res;
+    // 이미 더 최신 시간대 저장(또는 로그아웃·학교 전환)이 진행됐으면 이전 응답은 무시
+    if (saveSeq !== window._timeSlotsSaveSeq) return res;
 
     if (res && res.ok) {
-      if (typeof clearTimeSlotsDirty === 'function') clearTimeSlotsDirty();
+      if (getTimeSlotsSignature(timeSlots) === sentSig) {
+        clearTimeSlotsDirty();
+      }
       showToast(successMsg);
       if (typeof fetchGasData === 'function') fetchGasData(true);
       return res;
@@ -325,18 +413,43 @@ function saveTimeSlotsOnlyToGas(nextSlots, prevSlots, successMsg) {
       return res;
     }
 
-    // 영구 거부(AUTH_REQUIRED, INVALID_INPUT 등) 시 최신 저장 요청이면 이전 시간대로 롤백
-    if (_isPermanentAdminRejection(res) && saveSeq === window._timeSlotsSaveSeq && Array.isArray(prevSlots)) {
-      timeSlots = prevSlots;
+    if (res && res.networkError) {
+      showToast('⚠️ 통신 오류로 임시 저장되었습니다. 네트워크 복구 후 다시 저장해 주세요.');
+      return res;
+    }
+
+    if (res && res.data && res.data.code === 'LOCK_BUSY') {
+      showToast('⚠️ 요청이 몰려 임시 저장되었습니다. 잠시 후 다시 저장해 주세요.');
+      return res;
+    }
+
+    // 영구 거부(AUTH_REQUIRED, INVALID_INPUT, HTTP 오류 등) 시 이전 시간대로 롤백 및 보호 플래그 해제
+    if (Array.isArray(prevSlots)) {
+      timeSlots = prevSlots.map(s => (s && typeof s === 'object' ? Object.assign({}, s) : s));
       safeStorage.setItem('lib_time_slots', JSON.stringify(timeSlots));
       clearTimeSlotsDirty();
       renderTimeSlotsManager(true);
       if (typeof renderTodaySlots === 'function') renderTodaySlots();
       if (typeof renderCalendar === 'function') renderCalendar();
-    } else if (res && res.networkError) {
-      showToast('⚠️ 통신 오류로 임시 저장되었습니다. 네트워크 복구 후 다시 저장해 주세요.');
+    } else {
+      clearTimeSlotsDirty();
     }
+
+    if (!(res && res.data && res.data.code === 'AUTH_REQUIRED')) {
+      showToast(`⚠️ 시간대 시트 반영 실패: ${(res && res.data && res.data.message) || '잠시 후 다시 시도해 주세요.'}`);
+    }
+    if (typeof fetchGasData === 'function') fetchGasData(true);
     return res;
+  }).catch(err => {
+    console.error('saveTimeSlotsOnlyToGas error:', err);
+    if (_getActiveAdminGasUrl() === reqGasUrl && saveSeq === window._timeSlotsSaveSeq) {
+      showToast('⚠️ 시간대 저장 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.');
+    }
+    return {
+      ok: false,
+      networkError: true,
+      data: { status: 'error', code: 'NETWORK_ERROR', message: '네트워크 연결 상태를 확인해 주세요.' }
+    };
   });
 }
 
@@ -358,9 +471,18 @@ function handleAdminHeaderButtonClick() {
       clearLegacyStoredPassword();
     }
 
+    // 로그아웃 직전 발송된 저장 요청의 지연 응답이 상태를 되덮지 못하도록 시퀀스 무효화
+    window._basicSettingsSaveSeq = (window._basicSettingsSaveSeq || 0) + 1;
+    window._timeSlotsSaveSeq = (window._timeSlotsSaveSeq || 0) + 1;
+    window._membersSaveSeq = (window._membersSaveSeq || 0) + 1;
+    window._rosterSaveSeq = (window._rosterSaveSeq || 0) + 1;
+    isBasicSettingsSaving = false;
+
     isAdminLoggedIn = false;
     activeEditingSlotId = null;
+    // 로그아웃 후 공개 동기화(fetchGasData)가 기본 설정 및 시간대를 정상 수신하도록 양쪽 보호 플래그 모두 해제
     clearBasicSettingsDirty();
+    clearTimeSlotsDirty();
 
     // 공용 PC 개인정보 보호: 시트 연동 상태에서는 로그아웃 시 연락처 명부 캐시 비움
     if (activeGasUrl) {
@@ -443,6 +565,7 @@ async function executeAdminLogin() {
 
     try {
       const res = await adminLoginViaGas(inputId, inputPw);
+      if (_getActiveAdminGasUrl() !== activeGasUrl) return;
 
       if (res && res.ok && res.data && res.data.adminToken) {
         isAdminLoggedIn = true;
@@ -560,6 +683,8 @@ async function saveAdminCredentialsFromUI() {
         ? postGasJson(Object.assign({ action: 'saveAdminAccount' }, payload))
         : Promise.resolve({ ok: false, data: { message: '동기화 모듈을 확인할 수 없습니다.' } }));
 
+    if (_getActiveAdminGasUrl() !== activeGasUrl) return;
+
     if (res && res.ok) {
       if (typeof clearLegacyStoredPassword === 'function') clearLegacyStoredPassword();
       const updatedName = (res.data && res.data.adminName) || newName || adminName;
@@ -648,6 +773,17 @@ async function saveBasicSettingsFromUI() {
     return;
   }
 
+  // 영구 거부(AUTH_REQUIRED·INVALID_INPUT 등) 시 롤백하기 위한 직전 스냅샷 보존
+  const prevBasicCfg = {
+    orgName,
+    cycleType,
+    slotCapacity,
+    autoHolidaysClose,
+    operatingDays: Array.isArray(operatingDays) ? operatingDays.slice() : ['월', '화', '수', '목', '금'],
+    cycleBaseDate,
+    cycleBaseWeek
+  };
+
   const nextOrgName = (orgInput && orgInput.value.trim()) ? orgInput.value.trim() : orgName;
   const rawCycle = cycleSelect ? String(cycleSelect.value || '').trim() : cycleType;
   const nextCycleType = ['1주', '2주', '1달'].includes(rawCycle) ? rawCycle : cycleType;
@@ -669,18 +805,19 @@ async function saveBasicSettingsFromUI() {
   cycleBaseDate = nextBaseDate;
   cycleBaseWeek = nextBaseWeek;
 
-  safeStorage.setItem('lib_org_name', orgName);
-  safeStorage.setItem('lib_cycle_type', cycleType);
-  safeStorage.setItem('lib_slot_capacity', String(slotCapacity));
-  safeStorage.setItem('lib_auto_holidays', String(autoHolidaysClose));
-  safeStorage.setItem('lib_operating_days', JSON.stringify(operatingDays));
-  safeStorage.setItem('lib_cycle_base_date', cycleBaseDate);
-  safeStorage.setItem('lib_cycle_base_week', String(cycleBaseWeek));
+  _persistBasicSettingsToStorage();
   if (capInput) capInput.value = String(slotCapacity);
 
   // 로컬 저장 완료 -> 편집 중 플래그 해제 후, 연동 시에는 서버 확정 전 폴링 보호 창(10분) 활성화
   window._basicSettingsEditingDirty = false;
   const includeTimeSlots = (activeEditingSlotId === null && Array.isArray(timeSlots) && timeSlots.length > 0);
+  const existingSlotsDirty = readTimeSlotsDirtyState();
+  const hadTimeSlotsDirtyBefore = !!(existingSlotsDirty && existingSlotsDirty.ts);
+  const timeSlotsSnapshot = includeTimeSlots
+    ? timeSlots.filter(s => s && typeof s === 'object').map(s => Object.assign({}, s))
+    : null;
+  const sentTimeSlotsSig = includeTimeSlots ? getTimeSlotsSignature(timeSlotsSnapshot) : '';
+
   if (includeTimeSlots) {
     safeStorage.setItem('lib_time_slots', JSON.stringify(timeSlots));
   }
@@ -703,23 +840,52 @@ async function saveBasicSettingsFromUI() {
     return;
   }
 
+  const saveSeq = (window._basicSettingsSaveSeq = (window._basicSettingsSaveSeq || 0) + 1);
+  const slotsSaveSeq = includeTimeSlots
+    ? (window._timeSlotsSaveSeq = (window._timeSlotsSaveSeq || 0) + 1)
+    : 0;
+
   markBasicSettingsPendingDirty();
   if (includeTimeSlots) markTimeSlotsDirty();
 
   isBasicSettingsSaving = true;
   try {
-    const res = await postSystemConfigToGas({ includeTimeSlots });
-    if (_getActiveAdminGasUrl() !== activeGasUrl) return;
+    const res = await postSystemConfigToGas({ includeTimeSlots, timeSlotsSnapshot });
+    if (_getActiveAdminGasUrl() !== activeGasUrl || saveSeq !== window._basicSettingsSaveSeq) return;
 
     if (res && res.ok) {
       clearBasicSettingsPendingDirty();
-      if (includeTimeSlots) clearTimeSlotsDirty();
+      // 동시 시간대 편집이 없었을 때만 시간대 보호 플래그 해제
+      if (
+        includeTimeSlots &&
+        slotsSaveSeq === window._timeSlotsSaveSeq &&
+        getTimeSlotsSignature(timeSlots) === sentTimeSlotsSig
+      ) {
+        clearTimeSlotsDirty();
+      }
       showToast(`✅ 도서관 기본 운영 설정이 구글 시트에 저장되었습니다. (정원: ${slotCapacity}명, ${operatingDays.join(',')} 운영)${editingNotice}`);
       if (typeof fetchGasData === 'function') fetchGasData(true);
       return;
     }
 
-    if (res && res.data && res.data.code === 'AUTH_REQUIRED') return;
+    if (res && res.data && res.data.code === 'AUTH_REQUIRED') {
+      // handleAdminAuthExpired()가 이미 세션·탭·모달을 처리했으므로 미반영 로컬 변경만 복구 후 재조회
+      clearBasicSettingsPendingDirty();
+      _restoreBasicSettingsState(prevBasicCfg, !window._basicSettingsEditingDirty);
+      if (
+        includeTimeSlots &&
+        !hadTimeSlotsDirtyBefore &&
+        slotsSaveSeq === window._timeSlotsSaveSeq &&
+        getTimeSlotsSignature(timeSlots) === sentTimeSlotsSig
+      ) {
+        clearTimeSlotsDirty();
+      }
+      updateCycleCalibrationPreview();
+      if (typeof renderAllViews === 'function') renderAllViews();
+      if (typeof fetchGasData === 'function') fetchGasData(true);
+      return;
+    }
+
     if (_isUnknownActionResponse(res)) {
       showToast('⚠️ 연결된 Apps Script가 구버전입니다. [STEP 02]의 v2.0 코드로 재배포해 주세요.');
       return;
@@ -727,11 +893,33 @@ async function saveBasicSettingsFromUI() {
 
     if (res && res.networkError) {
       showToast(`⚠️ 통신 오류로 기기에 임시 저장되었습니다. 잠시 후 다시 저장해 주세요.${editingNotice}`);
-    } else {
-      showToast(`⚠️ 설정 시트 반영 실패: ${(res && res.data && res.data.message) || '잠시 후 다시 시도해 주세요.'}`);
+      return;
     }
+
+    if (res && res.data && res.data.code === 'LOCK_BUSY') {
+      showToast(`⚠️ 요청이 몰려 기기에 임시 저장되었습니다. 잠시 후 다시 저장해 주세요.${editingNotice}`);
+      return;
+    }
+
+    // 영구 서버 거부(INVALID_INPUT, SERVER_ERROR, HTTP 오류 등): 대기 플래그 해제 및 이전 설정으로 롤백
+    clearBasicSettingsPendingDirty();
+    _restoreBasicSettingsState(prevBasicCfg, !window._basicSettingsEditingDirty);
+    if (
+      includeTimeSlots &&
+      !hadTimeSlotsDirtyBefore &&
+      slotsSaveSeq === window._timeSlotsSaveSeq &&
+      getTimeSlotsSignature(timeSlots) === sentTimeSlotsSig
+    ) {
+      clearTimeSlotsDirty();
+    }
+    updateCycleCalibrationPreview();
+    if (typeof renderAllViews === 'function') renderAllViews();
+    showToast(`⚠️ 설정 시트 반영 실패: ${(res && res.data && res.data.message) || '잠시 후 다시 시도해 주세요.'}`);
+    if (typeof fetchGasData === 'function') fetchGasData(true);
   } finally {
-    isBasicSettingsSaving = false;
+    if (saveSeq === window._basicSettingsSaveSeq) {
+      isBasicSettingsSaving = false;
+    }
   }
 }
 
@@ -840,13 +1028,18 @@ function saveEditedTimeSlot(slotId) {
     return;
   }
 
-  const prevSlots = JSON.parse(JSON.stringify(Array.isArray(timeSlots) ? timeSlots : []));
-  const target = (Array.isArray(timeSlots) ? timeSlots : []).find(s => s.id === slotId);
-  if (target) {
-    target.name = newName;
-    target.startTime = newStart;
-    target.endTime = newEnd;
+  const slotList = Array.isArray(timeSlots) ? timeSlots : [];
+  const target = slotList.find(s => s && s.id === slotId);
+  if (!target) {
+    activeEditingSlotId = null;
+    renderTimeSlotsManager(true);
+    return;
   }
+
+  const prevSlots = JSON.parse(JSON.stringify(slotList));
+  target.name = newName;
+  target.startTime = newStart;
+  target.endTime = newEnd;
 
   activeEditingSlotId = null;
   safeStorage.setItem('lib_time_slots', JSON.stringify(timeSlots));
@@ -919,10 +1112,13 @@ function deleteTimeSlot(slotId) {
   }
 
   const prevSlots = JSON.parse(JSON.stringify(timeSlots));
+  const nextSlots = timeSlots.filter(s => s && s.id !== slotId);
+  if (nextSlots.length === timeSlots.length) return;
+
   if (activeEditingSlotId === slotId) {
     activeEditingSlotId = null;
   }
-  timeSlots = timeSlots.filter(s => s.id !== slotId);
+  timeSlots = nextSlots;
   safeStorage.setItem('lib_time_slots', JSON.stringify(timeSlots));
   markTimeSlotsDirty();
   renderTimeSlotsManager(true);
